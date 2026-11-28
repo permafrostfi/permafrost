@@ -21,5 +21,6 @@
   "escrow": "6WQt9NDhL86SQxaDAiveJVrGn8LGu3TLPFr5RTnTtK1n",
   "feeOwner": "E3FTvAEzUU8v91cFCbykxQzcqRo7Zc2Jp3HxtwTZmYyt",
   "feeAccount": "7fDfJYKTdL7EeePFATgB3KhaeLM2sYXFyJrC7kFZT9zc",
-  "tokenProgram": "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"
+  "tokenProgram": "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb",
+  "orders": true
 }
