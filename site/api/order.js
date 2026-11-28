@@ -16,7 +16,7 @@
  * mainnet xStocks), JUPITER_URL, SWAP_MODE=mock + MOCK_PRICES (local tests only). */
 import bs58 from 'bs58';
 import { parseTransaction, keypairFromSecret, verify, ataOf, Key } from './_lib/tx.js';
-import { derive, makeFiller, holderCount, decodeOrder, DISC, STABLES, PROGRAMS, orderPda, ORDER_SIZE } from './_lib/orders.js';
+import { derive, makeFiller, holderCount, decodeOrder, DISC, STABLES, PROGRAMS, orderPda, ORDER_SIZE, vaultFlags } from './_lib/orders.js';
 
 export const config = { maxDuration: 60 };
 
@@ -85,12 +85,12 @@ function checkOrderTx(tx, gasB58, programId) {
     if (prog !== programId) refuse(`program ${prog} not allowed`);
     if (ours) refuse('one order instruction per transaction');
     const name = DISC_INDEX[disc8(ci.data)];
-    if (name === 'order_invest' || name === 'order_redeem') {
+    if (name === 'order_invest' || name === 'order_redeem' || name === 'order_redeem_skipping') {
       if (acc[0] !== user) refuse('the user must be the order owner');
       if (acc[1] !== gasB58) refuse('the gas service must be the rent payer');
       if (acc.slice(2).includes(gasB58)) refuse('gas key in another position');
       const dv = new DataView(ci.data.buffer, ci.data.byteOffset);
-      const expires = Number(dv.getBigInt64(ci.data.length - 8, true));
+      const expires = Number(dv.getBigInt64(ci.data.length - (name === 'order_redeem_skipping' ? 9 : 8), true));
       if (expires > Math.floor(Date.now() / 1000) + 3600) refuse('expiry too far out');
       ours = { name, user, id: dv.getBigUint64(8, true), expires };
     } else if (name === 'cancel_order') {
@@ -127,7 +127,8 @@ export default async function handler(req, res) {
       return res.status(200).json({ swept: out });
     }
     if (req.method === 'GET') {
-      return res.status(200).json({ relayer: gasB58, policy: await policy(A), open: await filler.openCount(), swapMode: process.env.SWAP_MODE || 'jupiter' });
+      const flags = await vaultFlags(rpc, A).catch(() => ({ woundDown: false, swapProgram: null }));
+      return res.status(200).json({ relayer: gasB58, policy: await policy(A), open: await filler.openCount(), swapMode: process.env.SWAP_MODE || 'jupiter', ...flags });
     }
     if (req.method !== 'POST') return res.status(405).json({ error: 'GET or POST' });
     const body = typeof req.body === 'string' ? JSON.parse(req.body) : req.body;
@@ -146,6 +147,8 @@ export default async function handler(req, res) {
     if (!sig || sig.every((b) => b === 0)) throw new Refused('missing the user signature');
     if (!verify(sig, tx.message.serialize(), tx.message.staticAccountKeys[1].toBytes())) throw new Refused('the user signature does not match the transaction');
     if (ours.name !== 'cancel_order' && (await filler.openCount()) >= MAX_OPEN) throw new Refused('too many orders in flight; try again in a minute');
+    // v5: after wind-down an invest order could only be refunded; refuse it up front.
+    if (ours.name === 'order_invest' && (await vaultFlags(rpc, A)).woundDown) throw new Refused('the fund is winding down: investing is closed; withdrawals stay open');
     const fresh = await rpc('isBlockhashValid', [tx.message.recentBlockhash, { commitment: 'processed' }]);
     if (fresh && fresh.value === false) return res.status(409).json({ error: 'expired', message: 'The order expired before sending (over a minute passed). Nothing was sent.' });
 

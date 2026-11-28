@@ -24,7 +24,7 @@ export const STABLES = {
   Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB: { name: 'USDT', decimals: 6 },
 };
 export const DISC = {
-  order_invest: anchorDisc('order_invest'), order_redeem: anchorDisc('order_redeem'), fill_leg: anchorDisc('fill_leg'),
+  order_invest: anchorDisc('order_invest'), order_redeem: anchorDisc('order_redeem'), order_redeem_skipping: anchorDisc('order_redeem_skipping'), fill_leg: anchorDisc('fill_leg'),
   settle_invest: anchorDisc('settle_invest'), settle_redeem: anchorDisc('settle_redeem'), cancel_order: anchorDisc('cancel_order'),
 };
 export const ORDER_SIZE = 8 + 3 + 96 + 32 + 32 + 32 + 16;
@@ -92,7 +92,9 @@ export function fillLegIx(A, o, oa, leg, swapProgram, swapAccounts, swapData) {
     meta(o.stableMint, false, false), meta(oa.stable, false, true),
     ...A.legMints.map((m) => meta(m, false, false)),
     ...oa.legs.map((l) => meta(l, false, true)),
-    meta(swapProgram, false, false), meta(K(PROGRAMS.token), false, false), meta(K(PROGRAMS.token2022), false, false),
+    // v5: the vault follows the swap program, so fill_leg can check it against
+    // the swap program in force (admin power 7).
+    meta(swapProgram, false, false), meta(A.vault, false, false), meta(K(PROGRAMS.token), false, false), meta(K(PROGRAMS.token2022), false, false),
     ...remaining,
   ];
   const data = cat(DISC.fill_leg, Uint8Array.from([leg]), u32le(swapData.length), swapData);
@@ -287,6 +289,19 @@ export function makeFiller({ A, gas, rpc, jupiter = 'https://lite-api.jup.ag', f
   }
 
   return { step, sweep, openCount, readOrder, send, A };
+}
+
+/* v5 vault fields the gas service needs: wound down, swap program in force. */
+export async function vaultFlags(rpc, A) {
+  const r = await rpc('getAccountInfo', [A.vault.toBase58(), { encoding: 'base64', commitment: 'confirmed' }]);
+  const d = Uint8Array.from(Buffer.from(r.value.data[0], 'base64'));
+  const dv = new DataView(d.buffer, d.byteOffset, d.byteLength);
+  const zero = (o) => d.subarray(o, o + 32).every((b) => b === 0);
+  const now = Math.floor(Date.now() / 1000);
+  const pendingAt = Number(dv.getBigInt64(200, true));
+  const set = zero(136) ? PROGRAMS.jupiter : new Key(d.slice(136, 168)).toBase58();
+  const swapProgram = pendingAt && now >= pendingAt && !zero(168) ? new Key(d.slice(168, 200)).toBase58() : set;
+  return { woundDown: d[135] === 1, swapProgram };
 }
 
 /* How many wallets hold PAIF (for the first-50 subsidy): token accounts of the

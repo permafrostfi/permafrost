@@ -14,8 +14,9 @@
 //!   1. The escrow is a PDA of this program. Its five token accounts (one
 //!      stablecoin, four legs) are its associated token accounts, so every
 //!      instruction here can check it is looking at the real ones.
-//!   2. The ONLY program the escrow ever signs a CPI for is Jupiter (address
-//!      fixed in code, like the basket). It never signs a bare token transfer
+//!   2. The ONLY program the escrow ever signs a CPI for is the swap program in
+//!      force: Jupiter, unless the admin names another (v5 power 7, 30 days'
+//!      notice). It never signs a bare token transfer
 //!      except the ones written here: into the vault at settle, back to the
 //!      owner at cancel, both to constrained addresses.
 //!   3. Around the Jupiter call, ALL FIVE escrow balances are snapshotted. After
@@ -42,7 +43,8 @@ use crate::{fee_account_address, PfErr, VaultState, LEG_MINTS, UNIT_MINT_SEED, V
 
 pub const ORDER_SEED: &[u8] = b"order";
 
-/// The only program a fill may call. Jupiter v6's aggregator, mainnet.
+/// The default swap program (v5: the vault may name another, 30 days ahead).
+/// Jupiter v6's aggregator, mainnet.
 #[cfg(not(feature = "mockswap"))]
 pub const SWAP_PROGRAM: Pubkey = pubkey!("JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4");
 /// TEST BUILD ONLY (`--features mockswap`): a stand-in swap program for LiteSVM
@@ -228,9 +230,11 @@ pub struct FillLeg<'info> {
     pub order_leg2: Box<InterfaceAccount<'info, TokenAccount>>,
     #[account(mut, associated_token::mint = mint3, associated_token::authority = order, associated_token::token_program = token_program)]
     pub order_leg3: Box<InterfaceAccount<'info, TokenAccount>>,
-    /// CHECK: the one program the escrow may sign for; its address is fixed above.
-    #[account(address = SWAP_PROGRAM @ PfErr::NotSwapProgram)]
+    /// CHECK: the one program the escrow may sign for: checked in fill_leg against
+    /// the vault's swap program in force (admin power 7; Jupiter by default).
     pub swap_program: UncheckedAccount<'info>,
+    #[account(seeds = [VAULT_SEED], bump = vault.vault_bump)]
+    pub vault: Box<Account<'info, VaultState>>,
     pub stable_token_program: Program<'info, Token>,
     pub token_program: Program<'info, Token2022>,
 }

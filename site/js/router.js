@@ -35,6 +35,9 @@ export const DISC = {
   order_invest: [185, 129, 130, 118, 24, 64, 154, 221],
   order_redeem: [223, 244, 191, 69, 48, 105, 196, 143],
   cancel_order: [95, 129, 237, 240, 8, 49, 223, 132],
+  // v5 (28 Nov)
+  order_redeem_skipping: [192, 144, 163, 72, 148, 162, 73, 105],
+  redeem_skipping: [72, 60, 15, 61, 201, 108, 205, 109],
 };
 /* An order must live 1–60 minutes on chain; the site gives fills 10 minutes. */
 export const ORDER_LIFE_SECONDS = 600;
@@ -543,14 +546,16 @@ export function makeRouter({ web3, rpc, addresses, relayer, jupiter = 'https://l
     return { txs: [tx], order: order.toBase58(), summary: { stable: stableName, amount: total, fee, spend, budget, minOut, minUnits, unitsExpected, expiresAt, id } };
   }
 
-  async function buildOrderRedeem({ user: userStr, stable: stableName, units, feeStable = 0n, slippageBps = 100 }) {
+  /* skip: bitmask of legs to leave out (v5) — only when the issuer has paused a
+   * stock; that leg's share is forfeited to the remaining holders. */
+  async function buildOrderRedeem({ user: userStr, stable: stableName, units, feeStable = 0n, slippageBps = 100, skip = 0 }) {
     const user = PK(userStr);
     const stable = STABLES[stableName];
     if (!stable) throw new Error('stable must be USDC or USDT');
     const f = await fund();
     const u = BigInt(units);
     const burned = u - (u * f.exitBp) / 10000n;
-    const payout = f.holdings.map((h) => (h * burned) / f.supply);
+    const payout = f.holdings.map((h, i) => ((skip >> i) & 1 ? 0n : (h * burned) / f.supply));
     const quotes = await Promise.all(payout.map((p, i) => (p > 0n ? quote(A.legMints[i].toBase58(), stable.mint, p.toString()) : null)));
     const minOut = quotes.map((q) => (q ? (BigInt(q.otherAmountThreshold) * BigInt(10000 - slippageBps)) / 10000n : 0n));
     const expected = quotes.reduce((a, q) => a + (q ? BigInt(q.outAmount) : 0n), 0n);
@@ -566,10 +571,12 @@ export function makeRouter({ web3, rpc, addresses, relayer, jupiter = 'https://l
       ...A.legMints.map((m) => meta(ata(order, m, P.token2022), false, true)),
       meta(P.token, false, false), meta(P.token2022, false, false), meta(P.ata, false, false), meta(P.system, false, false),
     ];
-    const data = cat(Uint8Array.from(DISC.order_redeem), u64le(id), u64le(u), ...minOut.map(u64le), u64le(fee), i64le(expiresAt));
+    const data = skip
+      ? cat(Uint8Array.from(DISC.order_redeem_skipping), u64le(id), u64le(u), ...minOut.map(u64le), u64le(fee), i64le(expiresAt), Uint8Array.from([skip]))
+      : cat(Uint8Array.from(DISC.order_redeem), u64le(id), u64le(u), ...minOut.map(u64le), u64le(fee), i64le(expiresAt));
     const blockhash = (await call('getLatestBlockhash', [{ commitment: 'confirmed' }])).value.blockhash;
     const tx = await compile(user, [...budget300(), ix(A.program, keys, data)], [], blockhash);
-    return { txs: [tx], order: order.toBase58(), summary: { stable: stableName, units: u, payout, minOut, expected, fee, net: expected - fee, expiresAt, id } };
+    return { txs: [tx], order: order.toBase58(), summary: { stable: stableName, units: u, payout, minOut, expected, fee, net: expected - fee, expiresAt, id, skip } };
   }
 
   /* The owner's own cancel (any time): refund of whatever the escrow holds. */

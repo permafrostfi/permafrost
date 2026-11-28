@@ -31,6 +31,24 @@
 //! It can never move users' units or legs, block redemptions, change the basket,
 //! change the fee payee (FEE_OWNER, fixed below), freeze anyone, or mint units
 //! other than the fees. The upgrade authority is to be destroyed after v3.
+//!
+//! v4 (28 Nov 2026) adds ORDERS — invest with USDC/USDT, withdraw to USDC/USDT,
+//! one signature (orders.rs). No new admin power.
+//!
+//! v5 (28 Nov 2026) prepares for destroying the upgrade key. Two admin powers:
+//!   6. wind the fund down (`wind_down`), ONE-WAY: no deposits of any kind ever
+//!      again, every fee to zero for good, locked positions claimable at once
+//!      with their full bonus. Redemptions stay open forever; nobody's units are
+//!      touched (the unit token has no delegate — a forced redemption is not
+//!      possible, by design).
+//!   7. change the swap program orders route through (`set_swap_program`), in
+//!      force 30 days after it is set — for the day Jupiter moves to a new
+//!      address. A swap only ever spends one order's escrow, inside the user's
+//!      signed budget and minimum (orders.rs), so even a hostile swap program
+//!      can take nothing from the vault.
+//! And one user path: `redeem_skipping` / `order_redeem_skipping` — if the issuer
+//! ever pauses or freezes one stock for good, a holder may redeem the other
+//! three, forfeiting that stock's share to the remaining holders.
 
 use anchor_lang::prelude::*;
 use anchor_lang::system_program;
@@ -168,7 +186,11 @@ pub mod permafrost {
             v.pending_stream_bp = 0;
             v.pending_at = 0;
             v.last_accrual = 0;
-            v.reserved = [0u8; 140];
+            v.wound_down = false;
+            v.swap_program = Pubkey::default();
+            v.pending_swap_program = Pubkey::default();
+            v.swap_pending_at = 0;
+            v.reserved = [0u8; 67];
         }
 
         // Token-2022 grows the mint account to hold the metadata and requires it to
@@ -264,6 +286,7 @@ pub mod permafrost {
     /// nothing happens. Only the proportional slice is taken (L5).
     pub fn deposit(mut ctx: Context<Deposit>, max_in: [u64; 4], min_units_out: u64) -> Result<()> {
         let a = &mut ctx.accounts;
+        require!(!a.vault.wound_down, PfErr::WoundDown);
         // v3: the management fee owed so far is charged first, so this deposit
         // buys in at the post-fee value per unit.
         let now = Clock::get()?.unix_timestamp;
@@ -343,85 +366,74 @@ pub mod permafrost {
     /// Hand back `units_in`; receive your pro-rata share of each leg, at least
     /// `min_out` of each or nothing happens. No cap, no price, no other condition.
     /// All-or-nothing across the four legs (L8).
-    pub fn redeem(mut ctx: Context<Redeem>, units_in: u64, min_out: [u64; 4]) -> Result<()> {
-        let a = &mut ctx.accounts;
+    pub fn redeem(ctx: Context<Redeem>, units_in: u64, min_out: [u64; 4]) -> Result<()> {
+        redeem_impl(ctx, units_in, min_out, 0)
+    }
+
+    /// v5. Redeem leaving out the legs in `skip` (bit i = leg i) — for when the
+    /// issuer has paused or frozen a stock for good and an all-four redemption
+    /// cannot move. Units are burnt exactly as in `redeem`; the skipped legs'
+    /// share stays in the vault, for the remaining holders. At least one leg is
+    /// paid; at least one is skipped.
+    pub fn redeem_skipping(ctx: Context<Redeem>, units_in: u64, min_out: [u64; 4], skip: u8) -> Result<()> {
+        require!(skip != 0 && skip < ALL_LEGS, PfErr::BadSkip);
+        redeem_impl(ctx, units_in, min_out, skip)
+    }
+
+    /// v5, admin power 6. Wind the fund down — ONE-WAY, nothing undoes it. The
+    /// management fee owed so far is charged at the old rate, then every fee goes
+    /// to zero for good and the locked bonus switches off. From now on: no deposit
+    /// of any kind (deposit, deposit_locked, settle_invest refuse; open invest
+    /// orders cancel for a refund), locked positions claim at once with their full
+    /// bonus, and redemption — in kind, skipping, or by order to a stablecoin —
+    /// stays open forever. Nobody's units are touched.
+    pub fn wind_down(mut ctx: Context<SetFees>) -> Result<()> {
         let now = Clock::get()?.unix_timestamp;
+        let a = &mut ctx.accounts;
+        require!(!a.vault.wound_down, PfErr::WoundDown);
         let streamed = settle_fees(&mut a.vault, a.unit_mint.supply, now)?;
-
-        let holdings = [
-            a.vault_leg0.amount,
-            a.vault_leg1.amount,
-            a.vault_leg2.amount,
-            a.vault_leg3.amount,
-        ];
-        let supply = a.unit_mint.supply.checked_add(streamed).ok_or(PfErr::Overflow)?;
-
-        // v3: the exit fee is a slice of the units handed back, transferred to the
-        // fee account instead of burnt; the payout is computed on what is burnt.
-        let mut v = pf::Vault::new(holdings.map(u128::from), supply as u128);
-        v.exit_bp = a.vault.exit_bp as u128;
-        let r = pf::redeem(&mut v, units_in as u128).map_err(core_err)?;
-        let burned = u64::try_from(r.burned).map_err(|_| PfErr::Overflow)?;
-        let fee = u64::try_from(r.to_creator).map_err(|_| PfErr::Overflow)?;
-
-        let mut paid = [0u64; 4];
-        for i in 0..4 {
-            paid[i] = u64::try_from(r.payouts[i]).map_err(|_| PfErr::Overflow)?;
-            require!(paid[i] >= min_out[i], PfErr::SlippageLeg);
-        }
-
-        // Effects before interactions: burn first, then pay out.
-        token_interface::burn(
-            CpiContext::new(
-                a.token_program.to_account_info(),
-                Burn {
-                    mint: a.unit_mint.to_account_info(),
-                    from: a.user_unit.to_account_info(),
-                    authority: a.user.to_account_info(),
-                },
-            ),
-            burned,
-        )?;
-        if fee > 0 {
-            transfer(
-                &a.token_program,
-                a.user_unit.to_account_info(),
-                a.unit_mint.to_account_info(),
-                a.fee_account.to_account_info(),
-                a.user.to_account_info(),
-                fee,
-                UNIT_DECIMALS,
-                None,
-            )?;
-        }
         mint_fees(&a.token_program, &a.unit_mint, &a.fee_account, &a.vault, streamed)?;
+        let v = &mut a.vault;
+        v.entry_bp = 0;
+        v.exit_bp = 0;
+        v.stream_bp = 0;
+        v.pending_entry_bp = 0;
+        v.pending_exit_bp = 0;
+        v.pending_stream_bp = 0;
+        v.pending_at = 0;
+        v.discount_on = false;
+        v.wound_down = true;
+        emit!(WoundDown { admin: a.admin.key(), at: now, supply: a.unit_mint.supply });
+        Ok(())
+    }
 
-        let bump = [a.vault.vault_bump];
-        let seeds: &[&[&[u8]]] = &[&[VAULT_SEED, &bump]];
-        let mints = [&a.mint0, &a.mint1, &a.mint2, &a.mint3];
-        let from = [&a.vault_leg0, &a.vault_leg1, &a.vault_leg2, &a.vault_leg3];
-        let to = [&a.user_leg0, &a.user_leg1, &a.user_leg2, &a.user_leg3];
-        for i in 0..4 {
-            if paid[i] > 0 {
-                transfer(
-                    &a.token_program,
-                    from[i].to_account_info(),
-                    mints[i].to_account_info(),
-                    to[i].to_account_info(),
-                    a.vault.to_account_info(),
-                    paid[i],
-                    mints[i].decimals,
-                    Some(seeds),
-                )?;
-            }
+    /// v5, admin power 7. Name the swap program orders route through, in force
+    /// FEE_TIMELOCK (30 days) after this call; holders see it coming. Naming the
+    /// program already in force cancels a pending change at once. Never this
+    /// program, a token program, or the system program.
+    pub fn set_swap_program(ctx: Context<AdminOnly>, new_program: Pubkey) -> Result<()> {
+        let now = Clock::get()?.unix_timestamp;
+        for banned in [crate::ID, anchor_spl::token::ID, anchor_spl::token_2022::ID, anchor_spl::associated_token::ID,
+            anchor_lang::solana_program::system_program::ID, anchor_lang::solana_program::bpf_loader_upgradeable::ID] {
+            require_keys_neq!(new_program, banned, PfErr::BadSwapProgram);
         }
-
-        emit!(Redeemed {
-            user: a.user.key(),
-            units: units_in,
-            paid,
-            supply_after: supply - burned,
-        });
+        require_keys_neq!(new_program, Pubkey::default(), PfErr::BadSwapProgram);
+        let v = &mut ctx.accounts.vault;
+        // A change whose time has come becomes the current one first.
+        if v.swap_pending_at != 0 && now >= v.swap_pending_at {
+            v.swap_program = v.pending_swap_program;
+            v.pending_swap_program = Pubkey::default();
+            v.swap_pending_at = 0;
+        }
+        let current = effective_swap_program(v, now);
+        if new_program == current {
+            v.pending_swap_program = Pubkey::default();
+            v.swap_pending_at = 0;
+        } else {
+            v.pending_swap_program = new_program;
+            v.swap_pending_at = now.checked_add(FEE_TIMELOCK).ok_or(PfErr::Overflow)?;
+        }
+        emit!(SwapProgramSet { current, pending: v.pending_swap_program, from: v.swap_pending_at });
         Ok(())
     }
 
@@ -470,6 +482,7 @@ pub mod permafrost {
     /// pending change (and restarts the clock for increases). The management fee
     /// owed so far is charged at the old rate first.
     pub fn set_fees(mut ctx: Context<SetFees>, entry_bp: u16, exit_bp: u16, stream_bp: u16) -> Result<()> {
+        require!(!ctx.accounts.vault.wound_down, PfErr::WoundDown);
         require!(
             entry_bp as u128 <= pf::MAX_ENTRY_BP
                 && exit_bp as u128 <= pf::MAX_EXIT_BP
@@ -550,6 +563,7 @@ pub mod permafrost {
         max_bonus: u64,
         lock_days: u16,
     ) -> Result<()> {
+        require!(!(on && ctx.accounts.vault.wound_down), PfErr::WoundDown);
         require!(locked_bp as u128 <= pf::MAX_LOCKED_DISCOUNT_BP, PfErr::RateTooHigh);
         require!(
             (MIN_LOCK_DAYS..=MAX_LOCK_DAYS).contains(&lock_days),
@@ -617,6 +631,7 @@ pub mod permafrost {
         min_bonus: u64,
     ) -> Result<()> {
         let a = &mut ctx.accounts;
+        require!(!a.vault.wound_down, PfErr::WoundDown);
         require!(a.vault.discount_on, PfErr::DiscountsOff);
         require!(a.vault.lock_days <= max_lock_days, PfErr::LockLongerThanAccepted);
         let now = Clock::get()?.unix_timestamp;
@@ -731,7 +746,9 @@ pub mod permafrost {
     pub fn claim_locked(ctx: Context<SettlePosition>) -> Result<()> {
         let a = &ctx.accounts;
         let now = Clock::get()?.unix_timestamp;
-        require!(now >= a.position.unlock_at, PfErr::NotMatured);
+        // v5: once the fund winds down, a lock ends early with its full bonus — the
+        // fund cut it short, not the holder.
+        require!(now >= a.position.unlock_at || a.vault.wound_down, PfErr::NotMatured);
         let total = a.position.principal.checked_add(a.position.bonus).ok_or(PfErr::Overflow)?;
         let bump = [a.vault.vault_bump];
         let seeds: &[&[&[u8]]] = &[&[VAULT_SEED, &bump]];
@@ -848,72 +865,28 @@ pub mod permafrost {
     /// fee included) and escrow the four payouts for sale; `min_out` is the least
     /// stablecoin each leg's sale must bring.
     pub fn order_redeem(
-        mut ctx: Context<OrderRedeem>,
+        ctx: Context<OrderRedeem>,
         id: u64,
         units: u64,
         min_out: [u64; 4],
         max_fee: u64,
         expires_at: i64,
     ) -> Result<()> {
-        let now = Clock::get()?.unix_timestamp;
-        require!(expires_at >= now + MIN_ORDER_LIFE && expires_at <= now + MAX_ORDER_LIFE, PfErr::BadExpiry);
-        let a = &mut ctx.accounts;
-        let streamed = settle_fees(&mut a.vault, a.unit_mint.supply, now)?;
-        let holdings = [a.vault_leg0.amount, a.vault_leg1.amount, a.vault_leg2.amount, a.vault_leg3.amount];
-        let supply = a.unit_mint.supply.checked_add(streamed).ok_or(PfErr::Overflow)?;
-        let mut v = pf::Vault::new(holdings.map(u128::from), supply as u128);
-        v.exit_bp = a.vault.exit_bp as u128;
-        let r = pf::redeem(&mut v, units as u128).map_err(core_err)?;
-        let burned = u64::try_from(r.burned).map_err(|_| PfErr::Overflow)?;
-        let fee = u64::try_from(r.to_creator).map_err(|_| PfErr::Overflow)?;
-        let mut paid = [0u64; 4];
-        for i in 0..4 {
-            paid[i] = u64::try_from(r.payouts[i]).map_err(|_| PfErr::Overflow)?;
-        }
-        token_interface::burn(
-            CpiContext::new(
-                a.token_program.to_account_info(),
-                Burn { mint: a.unit_mint.to_account_info(), from: a.user_unit.to_account_info(), authority: a.user.to_account_info() },
-            ),
-            burned,
-        )?;
-        if fee > 0 {
-            transfer(&a.token_program, a.user_unit.to_account_info(), a.unit_mint.to_account_info(),
-                a.fee_account.to_account_info(), a.user.to_account_info(), fee, UNIT_DECIMALS, None)?;
-        }
-        mint_fees(&a.token_program, &a.unit_mint, &a.fee_account, &a.vault, streamed)?;
-        let bump = [a.vault.vault_bump];
-        let seeds: &[&[&[u8]]] = &[&[VAULT_SEED, &bump]];
-        let mints = [&a.mint0, &a.mint1, &a.mint2, &a.mint3];
-        let from = [&a.vault_leg0, &a.vault_leg1, &a.vault_leg2, &a.vault_leg3];
-        let to = [&a.order_leg0, &a.order_leg1, &a.order_leg2, &a.order_leg3];
-        let mut filled = 0u8;
-        for i in 0..4 {
-            if paid[i] > 0 {
-                transfer(&a.token_program, from[i].to_account_info(), mints[i].to_account_info(),
-                    to[i].to_account_info(), a.vault.to_account_info(), paid[i], mints[i].decimals, Some(seeds))?;
-            } else {
-                filled |= 1 << i; // nothing to sell for this leg
-            }
-        }
-        let o = &mut a.order;
-        o.kind = KIND_REDEEM;
-        o.bump = ctx.bumps.order;
-        o.filled = filled;
-        o.owner = a.user.key();
-        o.payer = a.payer.key();
-        o.stable_mint = a.stable_mint.key();
-        o.id = id;
-        o.amount_in = units;
-        o.max_fee = max_fee;
-        o.min_units = 0;
-        o.min_out = min_out;
-        o.budget = paid;
-        o.created_at = now;
-        o.expires_at = expires_at;
-        emit!(Redeemed { user: o.owner, units, paid, supply_after: supply - burned });
-        emit!(OrderOpened { order: o.key(), owner: o.owner, kind: KIND_REDEEM, amount_in: units, expires_at });
-        Ok(())
+        order_redeem_impl(ctx, id, units, min_out, max_fee, expires_at, 0)
+    }
+
+    /// v5. `order_redeem` leaving out the legs in `skip` — see `redeem_skipping`.
+    pub fn order_redeem_skipping(
+        ctx: Context<OrderRedeem>,
+        id: u64,
+        units: u64,
+        min_out: [u64; 4],
+        max_fee: u64,
+        expires_at: i64,
+        skip: u8,
+    ) -> Result<()> {
+        require!(skip != 0 && skip < ALL_LEGS, PfErr::BadSkip);
+        order_redeem_impl(ctx, id, units, min_out, max_fee, expires_at, skip)
     }
 
     /// Fill one leg of an open order through the swap program. Anyone may call.
@@ -924,6 +897,7 @@ pub mod permafrost {
         let leg = usize::from(leg);
         require!(leg < 4, PfErr::BadLeg);
         let a = &mut ctx.accounts;
+        require_keys_eq!(a.swap_program.key(), effective_swap_program(&a.vault, now), PfErr::NotSwapProgram);
         require!(now < a.order.expires_at, PfErr::OrderExpired);
         require!(a.order.filled & (1 << leg) == 0, PfErr::LegAlreadyFilled);
         let order_key = a.order.key();
@@ -960,6 +934,7 @@ pub mod permafrost {
     pub fn settle_invest(mut ctx: Context<SettleInvest>, fee: u64) -> Result<()> {
         let now = Clock::get()?.unix_timestamp;
         let a = &mut ctx.accounts;
+        require!(!a.vault.wound_down, PfErr::WoundDown); // the order cancels for a refund
         require!(a.order.filled == ALL_LEGS, PfErr::LegNotFilled);
         require!(fee <= a.order.max_fee, PfErr::FeeAboveMax);
         let streamed = settle_fees(&mut a.vault, a.unit_mint.supply, now)?;
@@ -1098,6 +1073,158 @@ pub mod permafrost {
     }
 }
 
+/// `redeem` with legs left out (`skip`, bit i = leg i; 0 = all four). The units
+/// are burnt as in an all-four redemption; skipped legs' share stays in the vault.
+fn redeem_impl(mut ctx: Context<Redeem>, units_in: u64, min_out: [u64; 4], skip: u8) -> Result<()> {
+        let a = &mut ctx.accounts;
+        let now = Clock::get()?.unix_timestamp;
+        let streamed = settle_fees(&mut a.vault, a.unit_mint.supply, now)?;
+
+        let holdings = [
+            a.vault_leg0.amount,
+            a.vault_leg1.amount,
+            a.vault_leg2.amount,
+            a.vault_leg3.amount,
+        ];
+        let supply = a.unit_mint.supply.checked_add(streamed).ok_or(PfErr::Overflow)?;
+
+        // v3: the exit fee is a slice of the units handed back, transferred to the
+        // fee account instead of burnt; the payout is computed on what is burnt.
+        let mut v = pf::Vault::new(holdings.map(u128::from), supply as u128);
+        v.exit_bp = a.vault.exit_bp as u128;
+        let r = pf::redeem(&mut v, units_in as u128).map_err(core_err)?;
+        let burned = u64::try_from(r.burned).map_err(|_| PfErr::Overflow)?;
+        let fee = u64::try_from(r.to_creator).map_err(|_| PfErr::Overflow)?;
+
+        let mut paid = [0u64; 4];
+        for i in 0..4 {
+            if skip & (1 << i) != 0 {
+                continue; // forfeited: this leg's share stays in the vault
+            }
+            paid[i] = u64::try_from(r.payouts[i]).map_err(|_| PfErr::Overflow)?;
+            require!(paid[i] >= min_out[i], PfErr::SlippageLeg);
+        }
+
+        // Effects before interactions: burn first, then pay out.
+        token_interface::burn(
+            CpiContext::new(
+                a.token_program.to_account_info(),
+                Burn {
+                    mint: a.unit_mint.to_account_info(),
+                    from: a.user_unit.to_account_info(),
+                    authority: a.user.to_account_info(),
+                },
+            ),
+            burned,
+        )?;
+        if fee > 0 {
+            transfer(
+                &a.token_program,
+                a.user_unit.to_account_info(),
+                a.unit_mint.to_account_info(),
+                a.fee_account.to_account_info(),
+                a.user.to_account_info(),
+                fee,
+                UNIT_DECIMALS,
+                None,
+            )?;
+        }
+        mint_fees(&a.token_program, &a.unit_mint, &a.fee_account, &a.vault, streamed)?;
+
+        let bump = [a.vault.vault_bump];
+        let seeds: &[&[&[u8]]] = &[&[VAULT_SEED, &bump]];
+        let mints = [&a.mint0, &a.mint1, &a.mint2, &a.mint3];
+        let from = [&a.vault_leg0, &a.vault_leg1, &a.vault_leg2, &a.vault_leg3];
+        let to = [&a.user_leg0, &a.user_leg1, &a.user_leg2, &a.user_leg3];
+        for i in 0..4 {
+            if paid[i] > 0 {
+                transfer(
+                    &a.token_program,
+                    from[i].to_account_info(),
+                    mints[i].to_account_info(),
+                    to[i].to_account_info(),
+                    a.vault.to_account_info(),
+                    paid[i],
+                    mints[i].decimals,
+                    Some(seeds),
+                )?;
+            }
+        }
+
+        emit!(Redeemed {
+            user: a.user.key(),
+            units: units_in,
+            paid,
+            supply_after: supply - burned,
+        });
+        Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn order_redeem_impl(mut ctx: Context<OrderRedeem>, id: u64, units: u64, min_out: [u64; 4], max_fee: u64, expires_at: i64, skip: u8) -> Result<()> {
+        let now = Clock::get()?.unix_timestamp;
+        require!(expires_at >= now + MIN_ORDER_LIFE && expires_at <= now + MAX_ORDER_LIFE, PfErr::BadExpiry);
+        let a = &mut ctx.accounts;
+        let streamed = settle_fees(&mut a.vault, a.unit_mint.supply, now)?;
+        let holdings = [a.vault_leg0.amount, a.vault_leg1.amount, a.vault_leg2.amount, a.vault_leg3.amount];
+        let supply = a.unit_mint.supply.checked_add(streamed).ok_or(PfErr::Overflow)?;
+        let mut v = pf::Vault::new(holdings.map(u128::from), supply as u128);
+        v.exit_bp = a.vault.exit_bp as u128;
+        let r = pf::redeem(&mut v, units as u128).map_err(core_err)?;
+        let burned = u64::try_from(r.burned).map_err(|_| PfErr::Overflow)?;
+        let fee = u64::try_from(r.to_creator).map_err(|_| PfErr::Overflow)?;
+        let mut paid = [0u64; 4];
+        for i in 0..4 {
+            if skip & (1 << i) == 0 {
+                paid[i] = u64::try_from(r.payouts[i]).map_err(|_| PfErr::Overflow)?;
+            } // a skipped leg's share stays in the vault
+        }
+        token_interface::burn(
+            CpiContext::new(
+                a.token_program.to_account_info(),
+                Burn { mint: a.unit_mint.to_account_info(), from: a.user_unit.to_account_info(), authority: a.user.to_account_info() },
+            ),
+            burned,
+        )?;
+        if fee > 0 {
+            transfer(&a.token_program, a.user_unit.to_account_info(), a.unit_mint.to_account_info(),
+                a.fee_account.to_account_info(), a.user.to_account_info(), fee, UNIT_DECIMALS, None)?;
+        }
+        mint_fees(&a.token_program, &a.unit_mint, &a.fee_account, &a.vault, streamed)?;
+        let bump = [a.vault.vault_bump];
+        let seeds: &[&[&[u8]]] = &[&[VAULT_SEED, &bump]];
+        let mints = [&a.mint0, &a.mint1, &a.mint2, &a.mint3];
+        let from = [&a.vault_leg0, &a.vault_leg1, &a.vault_leg2, &a.vault_leg3];
+        let to = [&a.order_leg0, &a.order_leg1, &a.order_leg2, &a.order_leg3];
+        let mut filled = 0u8;
+        for i in 0..4 {
+            if paid[i] > 0 {
+                transfer(&a.token_program, from[i].to_account_info(), mints[i].to_account_info(),
+                    to[i].to_account_info(), a.vault.to_account_info(), paid[i], mints[i].decimals, Some(seeds))?;
+            } else {
+                filled |= 1 << i; // nothing to sell for this leg
+            }
+        }
+        let o = &mut a.order;
+        o.kind = KIND_REDEEM;
+        o.bump = ctx.bumps.order;
+        o.filled = filled;
+        o.owner = a.user.key();
+        o.payer = a.payer.key();
+        o.stable_mint = a.stable_mint.key();
+        o.id = id;
+        o.amount_in = units;
+        o.max_fee = max_fee;
+        o.min_units = 0;
+        o.min_out = min_out;
+        o.budget = paid;
+        o.created_at = now;
+        o.expires_at = expires_at;
+        emit!(Redeemed { user: o.owner, units, paid, supply_after: supply - burned });
+        emit!(OrderOpened { order: o.key(), owner: o.owner, kind: KIND_REDEEM, amount_in: units, expires_at });
+    Ok(())
+}
+
 // ------------------------------------------------------------------- helpers
 
 #[allow(clippy::too_many_arguments)]
@@ -1179,6 +1306,18 @@ fn mint_fees<'info>(
     )
 }
 
+/// The swap program orders may route through right now (admin power 7): a
+/// pending change once its time has come, else the one set, else Jupiter.
+pub fn effective_swap_program(v: &VaultState, now: i64) -> Pubkey {
+    if v.swap_pending_at != 0 && now >= v.swap_pending_at {
+        v.pending_swap_program
+    } else if v.swap_program != Pubkey::default() {
+        v.swap_program
+    } else {
+        orders::SWAP_PROGRAM
+    }
+}
+
 /// FEE_OWNER's associated PAIF account — the only account fees can go to.
 pub fn fee_account_address(unit_mint: &Pubkey) -> Pubkey {
     anchor_spl::associated_token::get_associated_token_address_with_program_id(
@@ -1242,8 +1381,18 @@ pub struct VaultState {
     pub pending_at: i64,
     /// The management fee has been charged up to this time.
     pub last_accrual: i64,
-    /// Space for rebalance state in later versions.
-    pub reserved: [u8; 140],
+    // ---- v5. Carved from the reserved bytes (73 used; offsets 135..208).
+    /// The fund is winding down (admin power 6, one-way): no deposits of any kind,
+    /// fees zero for good, locks claimable at once. Redemptions stay open forever.
+    pub wound_down: bool,
+    /// The program orders may swap through (admin power 7). All zero = Jupiter
+    /// (orders::SWAP_PROGRAM), so a vault from before v5 needs no migration.
+    pub swap_program: Pubkey,
+    /// A new swap program, in force from `swap_pending_at` (30 days after it is set).
+    pub pending_swap_program: Pubkey,
+    pub swap_pending_at: i64,
+    /// Space for later versions.
+    pub reserved: [u8; 67],
 }
 
 #[account]
@@ -1810,6 +1959,19 @@ pub struct PositionClaimed {
 }
 
 #[event]
+pub struct WoundDown {
+    pub admin: Pubkey,
+    pub at: i64,
+    pub supply: u64,
+}
+#[event]
+pub struct SwapProgramSet {
+    pub current: Pubkey,
+    pub pending: Pubkey,
+    pub from: i64,
+}
+
+#[event]
 pub struct OrderOpened {
     pub order: Pubkey,
     pub owner: Pubkey,
@@ -1940,4 +2102,11 @@ pub enum PfErr {
     FeeAboveMax,
     #[msg("wrong kind of order for this instruction")]
     BadOrderKind,
+    // ---- v5 (appended)
+    #[msg("the fund is winding down: no deposits, no fee or bonus changes")]
+    WoundDown,
+    #[msg("skip must leave out at least one leg and pay at least one")]
+    BadSkip,
+    #[msg("not a usable swap program")]
+    BadSwapProgram,
 }
