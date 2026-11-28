@@ -559,6 +559,13 @@ async function leftover(kind) {
   const say = (t) => { statusHtml = t; render(); };
   try {
     say('getting fresh prices…');
+    // In one-approval mode only the order service was loaded; these two
+    // buttons still go through the relay, which supplies the tip account.
+    if (!relayInfo.tipAccount) {
+      const r = await (await fetch('/api/relay', { cache: 'no-store' })).json();
+      if (!r || !r.tipAccount) throw new Error('the gas service is unavailable right now. nothing was sent. try again in a minute.');
+      relayInfo = { ...r, relayer: relayInfo.relayer };
+    }
     const user = wallet.toBase58();
     const b = kind === 'add'
       ? await router.buildDeposit({ user, stable: coin, amounts: walletLegs, tipAccount: relayInfo.tipAccount })
