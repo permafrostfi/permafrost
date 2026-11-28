@@ -134,7 +134,6 @@ button{font:inherit;color:inherit;background:none;border:0;cursor:pointer;text-t
 .est .r span:first-child{font-weight:200;color:var(--ink-2)}
 .est .r span:last-child{font-weight:700;font-variant-numeric:tabular-nums}
 .est .r.key span:last-child{color:var(--ice);font-size:.92rem}
-.est .r.unk span:last-child{color:var(--ink-2);font-weight:200}
 .est .fn{margin:9px 0 0;font-size:.72rem;font-weight:200;color:var(--ink-2);line-height:1.5}
 .go{margin-top:17px;max-width:30rem}
 .stat{margin-top:13px;max-width:30rem;font-size:.84rem;font-weight:600;line-height:1.5}
@@ -148,7 +147,6 @@ button{font:inherit;color:inherit;background:none;border:0;cursor:pointer;text-t
 .pos .r span:first-child{font-weight:200;color:var(--ink-2)}
 .pos .r span:last-child{font-weight:800;font-size:1.12rem;font-variant-numeric:tabular-nums}
 .pos .r.up span:last-child{color:var(--ice)}
-.pos .r.unk span:last-child{font-weight:200;font-size:.9rem;color:var(--ink-2)}
 
 .right.mid{justify-content:flex-start;padding-top:clamp(250px,52vh,520px)}
 .stats{border-top:3px solid var(--ink);max-width:30rem}
@@ -618,7 +616,6 @@ function statsBlock() {
     rows = [
       ['your units', num(holder.units, 4), 0],
       ['worth', priced && priced.priced ? usd(holder.units * priced.navPerUnit) : '—', 1],
-      ['cost', 'unknown', 0],
     ];
   } else {
     rows = [
@@ -723,8 +720,6 @@ function withdrawPane() {
       + '<div class="r"><span>you hand back</span><span>' + num(wAmt || 0, 4) + ' units</span></div>'
       + '<div class="r"><span>network fees</span><span>' + (s.fee === 0n ? 'free' : '&minus;' + num(Number(s.fee) / 1e6, 2)) + '</span></div>'
       + '<div class="r key"><span>you receive about</span><span>' + num(Number(s.net) / 1e6, 2) + ' ' + wCoin.toLowerCase() + '</span></div>'
-      + '<div class="r unk"><span>cost of these units</span><span>unknown</span></div>'
-      + '<div class="r unk"><span>return on this withdrawal</span><span>unknown</span></div>'
       + (s.skip ? '<p class="fn bad">' + esc(pausedNames().join(' and ')) + ' is paused by its issuer and cannot be sold. this withdrawal leaves it out: its share stays in the fund for the other holders. you can wait for the issuer to unpause instead.</p>' : '')
       + '</div>'
       + '<div class="go">' + btn(busy ? 'working…' : 'sign in phantom', busy ? ' disabled' : ' data-sign') + '</div>'
@@ -738,9 +733,6 @@ function withdrawPane() {
       + '<div class="r"><span>you hand back</span><span>' + num(wAmt || 0, 4) + ' units</span></div>'
       + '<div class="r"><span>network fees</span><span>&minus;' + num(Number(s.gas) / 1e6, 2) + '</span></div>'
       + '<div class="r key"><span>you receive about</span><span>' + (s.net === null ? '—' : num(Number(s.net) / 1e6, 2)) + ' ' + wCoin.toLowerCase() + '</span></div>'
-      /* Decision 13: units carry no purchase record on chain. */
-      + '<div class="r unk"><span>cost of these units</span><span>unknown</span></div>'
-      + '<div class="r unk"><span>return on this withdrawal</span><span>unknown</span></div>'
       + '</div>'
       + '<div class="go">' + btn(busy ? 'working…' : 'sign in phantom', busy ? ' disabled' : ' data-sign') + '</div>'
       + '<button class="back" data-cancel>&larr; change the amount</button>'
@@ -753,7 +745,7 @@ function withdrawPane() {
     + '<div class="r"><span>units held</span><span>' + num(held, 4) + '</span></div>'
     + '<div class="r up"><span>worth now</span><span>'
     + (priced && priced.priced ? usd(held * priced.navPerUnit) : '—') + '</span></div>'
-    + '<div class="r unk"><span>cost</span><span>unknown</span></div></div>'
+    + '</div>'
     + '<div class="amt"><label>units to withdraw</label>'
     + '<div class="field">'
     + '<input id="wamt" inputmode="decimal" autocomplete="off" placeholder="0.0000" value="' + esc(wAmt) + '">'
