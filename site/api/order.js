@@ -137,7 +137,7 @@ export default async function handler(req, res) {
 
     if (req.method === 'GET' && req.query?.sweep) {
       const out = [];
-      for (const r of await filler.sweep({ feeTo: null })) out.push(r);
+      for (const r of await filler.sweep({ feeToFor })) out.push(r);
       return res.status(200).json({ swept: out });
     }
     if (req.method === 'GET') {

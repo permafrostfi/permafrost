@@ -241,7 +241,18 @@ export function makeFiller({ A, gas, rpc, jupiter = 'https://lite-api.jup.ag', f
     if (!o) return { status: 'closed' };
     const oa = orderAccounts(A, o.owner, o.id, o.stableMint);
     const events = [];
+    const settle = async () => {
+      const f = fee === undefined ? o.maxFee : (BigInt(fee) < o.maxFee ? BigInt(fee) : o.maxFee);
+      const ix = o.kind === KIND_INVEST ? settleInvestIx(A, o, oa, f, feeTo) : settleRedeemIx(A, o, oa, f, feeTo);
+      events.push({ settle: await send([...budgetIxs(400_000, cuPrice), ix]) });
+      return { status: 'settled', events };
+    };
     if (now() >= o.expiresAt) {
+      // Every leg bought: settle anyway (settle has no deadline), so the user gets
+      // units / stablecoins rather than a refund of four stock tokens.
+      if (o.filled === ALL_LEGS) {
+        try { return await settle(); } catch (e) { events.push({ error: String(e.message || e) }); }
+      }
       events.push({ cancel: await send([...budgetIxs(400_000, cuPrice), cancelOrderIx(A, o, oa, A.gas)]) });
       return { status: 'cancelled', events };
     }
@@ -257,24 +268,19 @@ export function makeFiller({ A, gas, rpc, jupiter = 'https://lite-api.jup.ag', f
       o = await readOrder(orderB58);
       if (!o) return { status: 'closed', events };
     }
-    if (o.filled === ALL_LEGS) {
-      const f = fee === undefined ? o.maxFee : (BigInt(fee) < o.maxFee ? BigInt(fee) : o.maxFee);
-      const ix = o.kind === KIND_INVEST ? settleInvestIx(A, o, oa, f, feeTo) : settleRedeemIx(A, o, oa, f, feeTo);
-      events.push({ settle: await send([...budgetIxs(400_000, cuPrice), ix]) });
-      return { status: 'settled', events };
-    }
+    if (o.filled === ALL_LEGS) return settle();
     return { status: 'filling', filled: o.filled, events };
   }
 
   /* Orders this key funded: expired → cancel; complete → settle; else leave. */
-  async function sweep({ feeTo }) {
+  async function sweep({ feeToFor }) {
     const accs = await rpc('getProgramAccounts', [A.programId.toBase58(), { encoding: 'base64', commitment: 'confirmed',
       filters: [{ dataSize: ORDER_SIZE }, { memcmp: { offset: 8 + 3 + 32, bytes: A.gas.toBase58() } }] }]);
     const out = [];
     for (const { pubkey, account } of accs) {
       const o = decodeOrder(Uint8Array.from(Buffer.from(account.data[0], 'base64')));
       if (now() >= o.expiresAt || o.filled === ALL_LEGS) {
-        try { out.push({ order: pubkey, ...(await step(pubkey, { feeTo })) }); } catch (e) { out.push({ order: pubkey, error: String(e.message || e) }); }
+        try { out.push({ order: pubkey, ...(await step(pubkey, { feeTo: feeToFor(o.stableMint.toBase58()) })) }); } catch (e) { out.push({ order: pubkey, error: String(e.message || e) }); }
       } else {
         out.push({ order: pubkey, status: 'filling', filled: o.filled, expiresAt: o.expiresAt });
       }
