@@ -40,5 +40,23 @@ r = run([orderIx(), lighthouse(user.publicKey, 99)]);
 ok(/unknown/.test(r.error || ''), 'unknown Lighthouse op refused', r.error);
 r = run([orderIx(), new web3.TransactionInstruction({ programId: web3.SystemProgram.programId, keys: [], data: Buffer.from([2, 0, 0, 0]) })]);
 ok(/not allowed/.test(r.error || ''), 'any other program still refused', r.error);
+// Lookup tables: only the fund's table, resolved, and never containing the gas key.
+const altKey = web3.Keypair.generate().publicKey;
+const extra = [web3.Keypair.generate().publicKey, web3.Keypair.generate().publicKey];
+const altIx = (k) => { const i = orderIx(); i.keys.push({ pubkey: k[0], isSigner: false, isWritable: true }, { pubkey: k[1], isSigner: false, isWritable: false }); return i; };
+const withAlt = (addrs, tables) => {
+  const table = new web3.AddressLookupTableAccount({ key: altKey, state: { deactivationSlot: 2n ** 64n - 1n, lastExtendedSlot: 0, lastExtendedSlotStartIndex: 0, addresses: addrs } });
+  const msg = new web3.TransactionMessage({ payerKey: gas.publicKey, recentBlockhash: web3.Keypair.generate().publicKey.toBase58(), instructions: [altIx(addrs)] }).compileToV0Message([table]);
+  const tx = parseTransaction(new web3.VersionedTransaction(msg).serialize());
+  ok(tx.message.addressTableLookups.length === 1, '  (built with a lookup)');
+  try { return checkOrderTx(tx, gas.publicKey.toBase58(), PROGRAM, tables); } catch (e) { return { error: e.message }; }
+};
+r = withAlt(extra, { [altKey.toBase58()]: extra.map((k) => k.toBase58()) });
+ok(r.name === 'order_invest', 'order using the fund lookup table accepted', r.error || '');
+r = withAlt(extra, {});
+ok(/unknown lookup table/.test(r.error || ''), 'unknown lookup table refused', r.error);
+const sneaky = [extra[0], gas.publicKey];
+r = withAlt([extra[0], extra[1]], { [altKey.toBase58()]: [extra[0].toBase58(), gas.publicKey.toBase58()] });
+ok(/gas key in a lookup table/.test(r.error || ''), 'gas key hidden in a lookup table refused', r.error);
 console.log(failures ? `\n${failures} FAILED` : '\nall checks passed');
 process.exit(failures ? 1 : 0);

@@ -62,16 +62,47 @@ async function policy(A) {
   return { subsidized, holders: holdersCache.n, subsidyWallets: SUBSIDY_WALLETS, feeUsd: subsidized ? 0 : FEE_USD, maxFeeUsd: FEE_USD };
 }
 
+/* The fund's frozen lookup table (17 fixed addresses: vault, unit mint, fee
+ * account, USDC/USDT, the four stock mints and vault accounts, token programs,
+ * ATA and system programs). It keeps the withdraw transaction small enough for
+ * Phantom to add its own safety checks. Read once and checked frozen. */
+export const ORDER_ALT = process.env.ORDER_ALT || 'EkAcJ7AWVaHHZvQF8fo1nAzSH4VWAkHpF7PqZtZLExPr';
+let altCache = null;
+async function orderTables(tx) {
+  if (!tx.message.addressTableLookups.length) return {};
+  if (!altCache) {
+    const v = (await rpc('getAccountInfo', [ORDER_ALT, { encoding: 'base64', commitment: 'confirmed' }])).value;
+    if (!v) refuse('lookup table missing');
+    const d = Uint8Array.from(Buffer.from(v.data[0], 'base64'));
+    if (d.length < 56 || (d.length - 56) % 32 || d[21] !== 0) refuse('lookup table not frozen');
+    const list = [];
+    for (let o = 56; o < d.length; o += 32) list.push(bs58.encode(d.subarray(o, o + 32)));
+    altCache = { [ORDER_ALT]: list };
+  }
+  return altCache;
+}
+
 class Refused extends Error {}
 const refuse = (m) => { throw new Refused(m); };
 
 /* The user's order transaction: exactly one of ours, gas key only as fee payer
  * and (for order_*) as the rent payer at account 1; nothing else may touch it. */
-export function checkOrderTx(tx, gasB58, programId) {
+export function checkOrderTx(tx, gasB58, programId, tables = {}) {
   const m = tx.message;
   if (m.version !== 0) refuse('must be a v0 transaction');
-  if (m.addressTableLookups.length) refuse('order transactions use no lookup tables');
+  // Lookups only into the fund's frozen table (contents passed in, verified
+  // frozen by the caller); resolved in the runtime's order: all writable, then
+  // all read-only, after the static keys.
   const keys = m.staticAccountKeys.map((k) => k.toBase58());
+  const w = [], r = [];
+  for (const l of m.addressTableLookups) {
+    const t = tables[l.accountKey.toBase58()];
+    if (!t) refuse('unknown lookup table');
+    for (const i of l.writableIndexes) { if (i >= t.length) refuse('lookup index out of range'); w.push(t[i]); }
+    for (const i of l.readonlyIndexes) { if (i >= t.length) refuse('lookup index out of range'); r.push(t[i]); }
+  }
+  if ([...w, ...r].includes(gasB58)) refuse('gas key in a lookup table');
+  keys.push(...w, ...r);
   if (keys[0] !== gasB58) refuse('the gas service must be the fee payer');
   if (m.header.numRequiredSignatures !== 2) refuse('exactly two signers (gas service, user)');
   const user = keys[1];
@@ -156,7 +187,7 @@ export default async function handler(req, res) {
 
     if (!body?.tx) return res.status(400).json({ error: 'tx or step' });
     const tx = parseTransaction(Buffer.from(body.tx, 'base64'));
-    const ours = checkOrderTx(tx, gasB58, process.env.PROGRAM_ID);
+    const ours = checkOrderTx(tx, gasB58, process.env.PROGRAM_ID, await orderTables(tx));
     const sig = tx.signatures[1];
     if (!sig || sig.every((b) => b === 0)) throw new Refused('missing the user signature');
     if (!verify(sig, tx.message.serialize(), tx.message.staticAccountKeys[1].toBytes())) throw new Refused('the user signature does not match the transaction');

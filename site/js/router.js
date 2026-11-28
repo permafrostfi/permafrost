@@ -163,6 +163,15 @@ export function makeRouter({ web3, rpc, addresses, relayer, jupiter = 'https://l
     return { swap: toIx(s.swapInstruction), alts: s.addressLookupTableAddresses || [], cu: s.computeUnitLimit || 400000 };
   }
 
+  /* The fund's frozen lookup table, used by the order transactions so Phantom
+   * has room to add its safety checks (withdraw was 1152 of 1232 bytes). */
+  let fundAlt = null;
+  async function orderAlts() {
+    if (!addresses.alt) return [];
+    if (!fundAlt) fundAlt = await lookupTables([addresses.alt]);
+    return fundAlt;
+  }
+
   async function lookupTables(addrs) {
     if (!addrs.length) return [];
     const raw = await readRaw(addrs.map(PK));
@@ -575,7 +584,7 @@ export function makeRouter({ web3, rpc, addresses, relayer, jupiter = 'https://l
       ? cat(Uint8Array.from(DISC.order_redeem_skipping), u64le(id), u64le(u), ...minOut.map(u64le), u64le(fee), i64le(expiresAt), Uint8Array.from([skip]))
       : cat(Uint8Array.from(DISC.order_redeem), u64le(id), u64le(u), ...minOut.map(u64le), u64le(fee), i64le(expiresAt));
     const blockhash = (await call('getLatestBlockhash', [{ commitment: 'confirmed' }])).value.blockhash;
-    const tx = await compile(user, [...budget300(), ix(A.program, keys, data)], [], blockhash);
+    const tx = await compile(user, [...budget300(), ix(A.program, keys, data)], await orderAlts(), blockhash);
     return { txs: [tx], order: order.toBase58(), summary: { stable: stableName, units: u, payout, minOut, expected, fee, net: expected - fee, expiresAt, id, skip } };
   }
 
@@ -592,7 +601,7 @@ export function makeRouter({ web3, rpc, addresses, relayer, jupiter = 'https://l
       meta(P.token, false, false), meta(P.token2022, false, false), meta(P.ata, false, false), meta(P.system, false, false),
     ];
     const blockhash = (await call('getLatestBlockhash', [{ commitment: 'confirmed' }])).value.blockhash;
-    return { txs: [await compile(user, [...budget300(), ix(A.program, keys, Uint8Array.from(DISC.cancel_order))], [], blockhash)] };
+    return { txs: [await compile(user, [...budget300(), ix(A.program, keys, Uint8Array.from(DISC.cancel_order))], await orderAlts(), blockhash)] };
   }
   const budget300 = () => [
     ix(P.computeBudget, [], cat(Uint8Array.from([2]), u32le(300_000))),
