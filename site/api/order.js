@@ -27,6 +27,11 @@ const FEE_USD = 0.15;                // after that: covers ~6 transactions + the
 const MAX_OPEN = 25;                 // escrow rent the gas service will float at once
 const LIMITS = { MAX_CU_PRICE: 50_000, MAX_CU_LIMIT: 1_400_000 };
 const SOL_MINT = 'So11111111111111111111111111111111111111112';
+/* Lighthouse: Phantom adds its own assertion instructions to transactions before the
+ * user signs ("after this, these balances must hold"). They only read and assert, so
+ * they are allowed — provided the gas key appears in none of them. Found 28 Nov on the
+ * first live v5 order. */
+const LIGHTHOUSE = 'L2TExMFKdjpN9kozasaurPirfHy9P8sbXoAN1qA3S95';
 
 let keypair = null;
 const kp = () => (keypair ||= keypairFromSecret(process.env.RELAYER_SECRET_KEY || ''));
@@ -62,7 +67,7 @@ const refuse = (m) => { throw new Refused(m); };
 
 /* The user's order transaction: exactly one of ours, gas key only as fee payer
  * and (for order_*) as the rent payer at account 1; nothing else may touch it. */
-function checkOrderTx(tx, gasB58, programId) {
+export function checkOrderTx(tx, gasB58, programId) {
   const m = tx.message;
   if (m.version !== 0) refuse('must be a v0 transaction');
   if (m.addressTableLookups.length) refuse('order transactions use no lookup tables');
@@ -80,6 +85,10 @@ function checkOrderTx(tx, gasB58, programId) {
       if (d[0] === 2 && new DataView(d.buffer, d.byteOffset).getUint32(1, true) > LIMITS.MAX_CU_LIMIT) refuse('compute limit above the cap');
       if (d[0] === 3 && Number(new DataView(d.buffer, d.byteOffset).getBigUint64(1, true)) > LIMITS.MAX_CU_PRICE) refuse('priority fee above the cap');
       if (d[0] !== 2 && d[0] !== 3) refuse('only compute limit / price');
+      continue;
+    }
+    if (prog === LIGHTHOUSE) {
+      if (acc.includes(gasB58)) refuse('wallet assertion names the gas key');
       continue;
     }
     if (prog !== programId) refuse(`program ${prog} not allowed`);

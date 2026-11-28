@@ -49,6 +49,9 @@ export const ALLOWED_PROGRAMS = {
   TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb: 'token-2022',
   JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4: 'jupiter',
   '11111111111111111111111111111111': 'system',
+  // Phantom's wallet-assertion program (it adds these before the user signs). They
+  // read and assert only; like every other instruction here they may not use the gas key.
+  L2TExMFKdjpN9kozasaurPirfHy9P8sbXoAN1qA3S95: 'lighthouse',
 };
 
 const STABLE_DECIMALS = 6;
@@ -140,6 +143,7 @@ export function check(txs, ctx, resolveAlts, existing, web3) {
         refuse(`tx ${t} ix ${n}: system transfer must be gas key → Jito tip, or the position rent to the user`);
       }
       if (usesR.length) refuse(`tx ${t} ix ${n}: gas key used by ${kind}`);
+      if (kind === 'lighthouse') continue; // an assertion: costs nothing, moves nothing
       if (kind === 'permafrost' && (isIx(d, 'claim_locked') || isIx(d, 'exit_locked') || isIx(d, 'redeem'))) settles++;
       else others++;
       if (kind === 'token') {

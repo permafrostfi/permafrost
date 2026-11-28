@@ -111,6 +111,10 @@ expectRefused('redeem that creates token accounts, unpaid', () => run([tx([...bu
 expectOk('redeem that creates token accounts, reimbursed', () => run([tx([...budget(), createAta(R.publicKey, U.publicKey, M.publicKey), ourIx('redeem'), reimburse(400000), tip()])]));
 expectRefused('redeem plus a swap, unpaid (the old one-bundle withdraw)', () => run([tx([...budget(), ourIx('redeem'), tip()]), tx([...budget(), jupSwap()])]), 'below cost');
 expectRefused('a lone deposit, unpaid', () => run([tx([...budget(), ourIx('deposit'), tip()])]), 'below cost');
+const LH = new PublicKey('L2TExMFKdjpN9kozasaurPirfHy9P8sbXoAN1qA3S95');
+const lighthouse = (accts) => new TransactionInstruction({ programId: LH, keys: accts.map((k) => ({ pubkey: k, isSigner: false, isWritable: false })), data: Buffer.from([1, 2, 3]) });
+expectOk("a lone claim with Phantom's Lighthouse assertion still rides free", () => { const r = run([tx([...budget(), ourIx('claim_locked'), lighthouse([U.publicKey]), tip()])]); if (!r.freeSettle) throw new Error('not free'); return r; });
+expectRefused('a Lighthouse instruction naming the gas key', () => run([tx([...budget(), ourIx('claim_locked'), lighthouse([R.publicKey]), tip()])]), 'gas key used by lighthouse');
 expectRefused('two claims in a two-transaction bundle, unpaid', () => run([tx([...budget(), ourIx('claim_locked'), tip()]), tx([...budget(), ourIx('claim_locked')])]), 'below cost');
 
 console.log(`\n${pass} passed, ${fail} failed`);
