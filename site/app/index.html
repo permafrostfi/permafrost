@@ -665,7 +665,7 @@ function investPane() {
     return connBar()
       + '<div class="est">'
       + '<div class="r"><span>you pay</span><span>' + num(Number(s.amount) / 1e6, 2) + ' ' + coin.toLowerCase() + '</span></div>'
-      + '<div class="r"><span>network fees</span><span>' + (s.fee === 0n ? 'free (first ' + (orderPolicy ? orderPolicy.subsidyWallets : 50) + ' wallets)' : '&minus;' + num(Number(s.fee) / 1e6, 2)) + '</span></div>'
+      + '<div class="r"><span>network fees</span><span>' + (s.fee === 0n ? 'free' : '&minus;' + num(Number(s.fee) / 1e6, 2)) + '</span></div>'
       + '<div class="r"><span>buys the four stocks</span><span>' + num(Number(s.spend) / 1e6, 2) + '</span></div>'
       + '<div class="r key"><span>you receive about</span><span>' + num(about, 4) + ' units</span></div>'
       + '<div class="r"><span>at least</span><span>' + num(atLeast, 4) + ' units, or a full refund</span></div>'
