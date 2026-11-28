@@ -55,5 +55,16 @@
       "path": "/api/sweep",
       "schedule": "*/5 * * * *"
     }
-  ]
+  ],
+  "functions": {
+    "api/order.js": {
+      "maxDuration": 60
+    },
+    "api/sweep.js": {
+      "maxDuration": 60
+    },
+    "api/relay.js": {
+      "maxDuration": 30
+    }
+  }
 }
