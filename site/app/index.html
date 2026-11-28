@@ -548,7 +548,7 @@ function leftoverBlock() {
   const c = (route === 'withdraw' ? wCoin : coin).toLowerCase();
   return '<div class="pick"><h3>stock tokens in your wallet</h3>'
     + '<p>about ' + usd(lo.total) + ' of the fund\'s stock tokens' + (allFour ? '' : ' (not all four)')
-    + ' are in your wallet, for example from a step 2 that didn\'t finish. nothing is lost.</p>'
+    + ' are in your wallet' + (orders ? ', for example ones you bought yourself.' : ', for example from a step 2 that didn\'t finish. nothing is lost.') + '</p>'
     + (allFour ? btn('add them to the fund', busy ? ' disabled' : ' data-loadd') : '')
     + btn('sell them for ' + c, busy ? ' disabled' : ' data-losell') + '</div>';
 }
