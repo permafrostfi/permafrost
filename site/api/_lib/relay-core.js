@@ -142,8 +142,14 @@ export function check(txs, ctx, resolveAlts, existing, web3) {
         }
         refuse(`tx ${t} ix ${n}: system transfer must be gas key → Jito tip, or the position rent to the user`);
       }
+      if (kind === 'lighthouse') {
+        // Phantom's safety checks: 2–17 are read-only assertions (may read the gas
+        // key); 0/1 write memory and move lamports, so never with the gas key.
+        if (d[0] === 0 || d[0] === 1) { if (usesR.length) refuse(`tx ${t} ix ${n}: wallet memory write names the gas key`); }
+        else if (!(d[0] >= 2 && d[0] <= 17)) refuse(`tx ${t} ix ${n}: unknown wallet assertion`);
+        continue;
+      }
       if (usesR.length) refuse(`tx ${t} ix ${n}: gas key used by ${kind}`);
-      if (kind === 'lighthouse') continue; // an assertion: costs nothing, moves nothing
       if (kind === 'permafrost' && (isIx(d, 'claim_locked') || isIx(d, 'exit_locked') || isIx(d, 'redeem'))) settles++;
       else others++;
       if (kind === 'token') {

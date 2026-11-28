@@ -88,7 +88,12 @@ export function checkOrderTx(tx, gasB58, programId) {
       continue;
     }
     if (prog === LIGHTHOUSE) {
-      if (acc.includes(gasB58)) refuse('wallet assertion names the gas key');
+      // Phantom's safety checks. 2–17 are read-only assertions (they may read the
+      // gas key's balance; they can only make the transaction fail). 0/1 write a
+      // memory account and move lamports, so they must never touch the gas key.
+      const op = ci.data[0];
+      if (op === 0 || op === 1) { if (acc.includes(gasB58)) refuse('wallet memory write names the gas key'); }
+      else if (!(op >= 2 && op <= 17)) refuse('unknown wallet assertion');
       continue;
     }
     if (prog !== programId) refuse(`program ${prog} not allowed`);
