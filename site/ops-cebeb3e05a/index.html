@@ -69,7 +69,7 @@ select{font:14px var(--body);padding:8px 10px;border:1px solid var(--line);borde
   <header>
     <div style="display:grid;gap:4px">
       <h1>Permafrost Admin</h1>
-      <p class="muted">Launch the vault, then run its five admin powers: deposit cap, locked bonus, bonus pool, fees, admin handover. Every action is simulated first; nothing is sent until you approve it in Phantom.</p>
+      <p class="muted">Launch the vault, then run its seven admin powers: deposit cap, locked bonus, bonus pool, fees, admin handover, wind-down, swap program. Every action is simulated first; nothing is sent until you approve it in Phantom.</p>
     </div>
     <div class="seg" role="group" aria-label="Network">
       <button id="net-devnet" type="button" aria-pressed="true">Devnet</button>
@@ -188,6 +188,22 @@ select{font:14px var(--body);padding:8px 10px;border:1px solid var(--line);borde
     <div class="out" id="out-admin"></div>
   </section>
 
+  <section class="panel" id="card-swap">
+    <div class="actionhead"><h2>Power 7 · Swap program for orders</h2><span id="st-swap" class="pill muted">—</span></div>
+    <p class="muted">The one program USDC orders may route through: Jupiter, unless you name another — for the day Jupiter moves to a new address. The change takes effect <b>30 days</b> after you set it, so holders see it coming. Naming the program already in force cancels a pending change at once. A swap only ever spends one order's escrow, within the buyer's signed budget and minimum: it can never touch the fund.</p>
+    <div class="grid"><label for="swap-new">Swap program address<input id="swap-new" spellcheck="false" autocomplete="off" placeholder="JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4"></label></div>
+    <div class="row"><button id="do-swap" type="button">Simulate swap program change</button></div>
+    <div class="out" id="out-swap"></div>
+  </section>
+
+  <section class="panel" id="card-wind">
+    <div class="actionhead"><h2>Power 6 · Wind the fund down</h2><span id="st-wind" class="pill muted">—</span></div>
+    <p class="muted"><b class="bad">One-way. Nothing can undo it.</b> From the moment it lands: no deposits of any kind ever again (open invest orders refund), every fee goes to zero for good (the management fee owed until now is charged first), the locked bonus switches off and every locked position can be claimed at once with its full bonus. Withdrawals stay open forever, free. Nobody's units are touched: each holder withdraws when they choose.</p>
+    <div class="grid"><label for="wind-confirm">Type WIND DOWN to enable the button<input id="wind-confirm" spellcheck="false" autocomplete="off"></label></div>
+    <div class="row"><button id="do-wind" type="button">Simulate wind-down</button></div>
+    <div class="out" id="out-wind"></div>
+  </section>
+
   <h2 class="section">Code <span class="muted">· upgrade key</span></h2>
 
   <section class="panel" id="card-upg">
@@ -196,6 +212,14 @@ select{font:14px var(--body);padding:8px 10px;border:1px solid var(--line);borde
     <div class="grid"><label for="upg-buffer">Buffer address<input id="upg-buffer" spellcheck="false" autocomplete="off"></label></div>
     <div class="row"><button id="do-upg" type="button">Simulate upgrade</button></div>
     <div class="out" id="out-upg"></div>
+  </section>
+
+  <section class="panel" id="card-destroy">
+    <div class="actionhead"><h2>Destroy the upgrade key</h2><span id="st-destroy" class="pill muted">—</span></div>
+    <p class="muted"><b class="bad">Permanent.</b> The program's code can never change again — not to fix a bug, not to add a feature. The admin key keeps exactly its seven powers (cap, bonus, pool, fees, handover, wind-down, swap program). The page shows the fingerprint of the code that will be frozen; it must match the hash Claude gave you for the version you mean to keep.</p>
+    <div class="grid"><label for="destroy-confirm">Type DESTROY to enable the button<input id="destroy-confirm" spellcheck="false" autocomplete="off"></label></div>
+    <div class="row"><button id="do-destroy" type="button">Simulate destroying the upgrade key</button></div>
+    <div class="out" id="out-destroy"></div>
   </section>
 </main>
 
@@ -226,6 +250,7 @@ const NETWORKS = {
 };
 const DISC = {
   initialize:[175,175,109,31,13,152,155,237], seed:[255,178,140,239,113,22,214,231], set_cap:[209,207,121,129,115,39,220,4],
+  wind_down:[108,63,202,124,241,98,53,50], set_swap_program:[227,234,220,137,194,141,55,243],
   init_v3:[212,143,186,208,34,121,217,189], set_discount:[185,99,11,85,175,2,42,198], fund_pool:[36,57,233,176,181,20,87,159],
   withdraw_pool:[190,43,148,248,68,5,215,136], set_fees:[137,178,49,58,0,245,242,190],
   propose_admin:[121,214,199,212,87,39,117,234], accept_admin:[112,42,45,90,116,181,13,170],
@@ -275,8 +300,8 @@ async function loadGasInfo(){
   }catch{ gasInfo = false; }
   return gasInfo;
 }
-const ALL_OUT = ["init","seed","v3","cap","disc","fund","pool","fees","admin","upg"];
-const ALL_ST = ["init","seed","v3","cap","disc","pool","fees","admin","upg"];
+const ALL_OUT = ["init","seed","v3","cap","disc","fund","pool","fees","admin","swap","wind","upg","destroy"];
+const ALL_ST = ["init","seed","v3","cap","disc","pool","fees","admin","swap","wind","upg","destroy"];
 function provider(){ return (window.phantom && window.phantom.solana) || (window.solana && window.solana.isPhantom ? window.solana : null); }
 
 function derive(n){
@@ -352,7 +377,15 @@ async function refresh(){
       pendingAdmin: v3 ? new W.PublicKey(d.slice(75,107)) : null,
       fees: v3 ? { entry: readU16(d,107), exit: readU16(d,109), stream: readU16(d,111),
                    pending: [readU16(d,113), readU16(d,115), readU16(d,117)], pendingAt: readI64(d,119) } : null,
+      // v5 (offsets 135..208)
+      woundDown: !!d && d[135] === 1,
+      swapSet: d ? new W.PublicKey(d.slice(136,168)) : null,
+      swapPending: d ? new W.PublicKey(d.slice(168,200)) : null,
+      swapPendingAt: d ? readI64(d,200) : 0,
     };
+    const JUP = PK("JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4");
+    const nowS = Math.floor(Date.now()/1000);
+    chain.swapNow = chain.swapPendingAt && nowS >= chain.swapPendingAt ? chain.swapPending : (chain.swapSet && !chain.swapSet.equals(ZERO) ? chain.swapSet : JUP);
     const isUpg = wallet && chain.authority && chain.authority.equals(wallet);
     const isAdm = wallet && chain.admin && chain.admin.equals(wallet);
     const rows = [
@@ -369,6 +402,9 @@ async function refresh(){
       rows.push(["Locked bonus", chain.discOn ? `<span class="pill ok">on</span> ${pct(chain.lockedBp)} bonus, at most ${fmt(chain.maxBonus,9)} units per deposit, ${chain.lockDays}-day lock` : `<span class="pill muted">off</span> (lock period set to ${chain.lockDays} days)`]);
       rows.push(["Bonus pool", `${fmt(chain.pool,9)} units free · ${fmt(chain.escrow,9)} units held for ${chain.positions.toString()} lock(s) ever opened`]);
       rows.push(["Fee account", `<span class="mono">${A.feeAccount.toBase58()}</span> · ${fmt(chain.feeUnits,9)} units`]);
+      rows.push(["Fund state", chain.woundDown ? '<span class="pill bad">winding down</span> deposits closed for good; withdrawals open, free' : '<span class="pill ok">open</span>']);
+      const pend = chain.swapPendingAt && nowS < chain.swapPendingAt;
+      rows.push(["Swap program", `<span class="mono">${chain.swapNow.toBase58()}</span>${chain.swapNow.equals(JUP) ? ' (Jupiter)' : ''}` + (pend ? ` · <b>changing to <span class="mono">${chain.swapPending.toBase58()}</span> on ${when(chain.swapPendingAt)}</b>` : '')]);
     }
     if(wallet) rows.push(["Your wallet", `${(chain.sol/1e9).toLocaleString("en-US",{maximumFractionDigits:4})} SOL · ${fmt(chain.walletUnits,9)} PAIF`]);
     if(netKey === "mainnet"){
@@ -405,20 +441,29 @@ function gate(){
   const isAdm = !!(wallet && chain.admin && chain.admin.equals(wallet));
   const ST = { propose: "admin", accept: "admin", fund: "pool" };  // buttons that share a card's status pill
   const set = (id, on, label, cls) => { const b=$("do-"+id); if(b) b.disabled = !on; if(!label) return; const s=$("st-"+(ST[id]||id)); if(s){ s.textContent=label; s.className="pill "+cls; } };
-  const offAll = (label, cls) => { for(const id of ["init","seed","v3","cap","disc","fund","pool","fees","propose","accept","upg"]) set(id,false,label,cls); };
+  const offAll = (label, cls) => { for(const id of ["init","seed","v3","cap","disc","fund","pool","fees","propose","accept","swap","wind","upg","destroy"]) set(id,false,label,cls); };
   if(!A || !chain.deployed){ offAll("unavailable","muted"); return; }
   if(!wallet){ offAll("connect first","muted"); return; }
   // Launch steps — upgrade key, once each.
-  if(!isUpg){ set("init",false,"upgrade key only","muted"); set("seed",false,"upgrade key only","muted"); set("v3",false,"upgrade key only","muted"); set("upg",false,"upgrade key only","muted"); }
+  if(!isUpg){ set("init",false,"upgrade key only","muted"); set("seed",false,"upgrade key only","muted"); set("v3",false,"upgrade key only","muted"); set("upg",false,"upgrade key only","muted");
+    set("destroy", false, chain.deployed && !chain.authority ? "destroyed" : "upgrade key only", chain.deployed && !chain.authority ? "ok" : "muted"); }
   else {
     set("init", !chain.vault, chain.vault ? "done" : "ready", chain.vault ? "ok" : "warn");
     set("seed", chain.vault && chain.supply === 0n, !chain.vault ? "after set-up" : chain.supply>0n ? "done" : "ready", chain.supply>0n ? "ok" : chain.vault ? "warn" : "muted");
     set("v3", chain.vault && chain.supply>0n && !chain.v3, chain.v3 ? "done" : chain.supply>0n ? "ready" : "after seed", chain.v3 ? "ok" : chain.supply>0n ? "warn" : "muted");
     set("upg", true, "available", "ok");
+    set("destroy", $("destroy-confirm").value.trim() === "DESTROY", "available", "warn");
   }
   // Admin powers — the stored admin key.
   const adm = (id, label) => set(id, chain.v3 && isAdm, !chain.v3 ? "after step 3" : isAdm ? label : "admin key only", !chain.v3 ? "muted" : isAdm ? "ok" : "muted");
   adm("cap","available"); adm("disc", chain.discOn ? "on" : "off"); adm("pool","available"); adm("fees", chain.v3 && chain.fees.pendingAt ? "change pending" : "available"); adm("propose","available");
+  adm("swap", chain.swapPendingAt && Date.now()/1000 < chain.swapPendingAt ? "change pending" : "available");
+  if(chain.woundDown){
+    set("wind", false, "wound down", "bad"); set("fees", false, "wound down", "muted"); set("disc", false, "wound down", "muted");
+  } else {
+    adm("wind", "available");
+    if(chain.v3 && isAdm) $("do-wind").disabled = $("wind-confirm").value.trim() !== "WIND DOWN";
+  }
   set("fund", chain.v3 && chain.walletUnits > 0n, "", "muted");
   const isNext = !!(wallet && chain.v3 && !chain.pendingAdmin.equals(ZERO) && chain.pendingAdmin.equals(wallet));
   $("do-accept").disabled = !isNext;
@@ -484,6 +529,15 @@ function ixSetFees(e, x, st){
     meta(A.feeAccount,false,true), meta(TOKEN_2022,false,false)];
   return new W.TransactionInstruction({ programId: A.program, keys, data: toBuf(cat(Uint8Array.from(DISC.set_fees), u16(e), u16(x), u16(st))) });
 }
+function ixWindDown(){
+  const keys = [meta(wallet,true,false), meta(A.vault,false,true), meta(A.unitMint,false,true),
+    meta(A.feeAccount,false,true), meta(TOKEN_2022,false,false)];
+  return new W.TransactionInstruction({ programId: A.program, keys, data: toBuf(Uint8Array.from(DISC.wind_down)) });
+}
+function ixSetSwapProgram(p){
+  const keys = [meta(wallet,true,false), meta(A.vault,false,true)];
+  return new W.TransactionInstruction({ programId: A.program, keys, data: toBuf(cat(Uint8Array.from(DISC.set_swap_program), p.toBytes())) });
+}
 function ixProposeAdmin(next){
   const keys = [meta(wallet,true,false), meta(A.vault,false,true)];
   return new W.TransactionInstruction({ programId: A.program, keys, data: toBuf(cat(Uint8Array.from(DISC.propose_admin), next.toBytes())) });
@@ -491,6 +545,11 @@ function ixProposeAdmin(next){
 function ixAcceptAdmin(){
   const keys = [meta(wallet,true,false), meta(A.vault,false,true)];
   return new W.TransactionInstruction({ programId: A.program, keys, data: toBuf(Uint8Array.from(DISC.accept_admin)) });
+}
+/* Upgradeable loader SetAuthority with no new authority: the program becomes final. */
+function ixDestroyUpgradeKey(){
+  const keys = [meta(A.programData,false,true), meta(wallet,true,false)];
+  return new W.TransactionInstruction({ programId: LOADER_V3, keys, data: toBuf(Uint8Array.from([4,0,0,0])) });
 }
 function ixUpgrade(buffer){
   const keys = [meta(A.programData,false,true), meta(A.program,false,true), meta(buffer,false,true), meta(wallet,false,true),
@@ -638,6 +697,36 @@ $("do-propose").onclick = () => {
 };
 $("do-accept").onclick = () => run("accept", () => [ixAcceptAdmin()],
   `This makes your wallet <span class="mono">${wallet.toBase58()}</span> the admin key. The current admin loses all admin powers.`, "admin");
+
+$("do-swap").onclick = () => {
+  let p;
+  try{ p = PK($("swap-new").value.trim()); }catch{ $("out-swap").innerHTML = `<p class="bad">That address is not valid.</p>`; return; }
+  const cancel = chain.swapNow && p.equals(chain.swapNow);
+  const at = Math.floor(Date.now()/1000) + 30*86400;
+  run("swap", () => [ixSetSwapProgram(p)], cancel
+    ? `That is the swap program already in force: this <b>cancels</b> any pending change, at once.`
+    : `Orders will route through <span class="mono">${p.toBase58()}</span> from about <b>${when(at)}</b> (30 days). Until then the current program stays in force. Only do this if Jupiter has moved, and check the new address on Jupiter's own channels.`);
+};
+$("wind-confirm").addEventListener("input", () => gate());
+$("do-wind").onclick = () => {
+  if($("wind-confirm").value.trim() !== "WIND DOWN"){ $("out-wind").innerHTML = `<p class="bad">Type WIND DOWN first.</p>`; return; }
+  run("wind", () => [ixWindDown()],
+    `<strong style="color:var(--bad)">This winds the fund down permanently.</strong> Deposits close for good, fees go to zero for good, locks become claimable now. Withdrawals stay open forever. There is no instruction that reverses this.`);
+};
+
+$("destroy-confirm").addEventListener("input", () => gate());
+$("do-destroy").onclick = async () => {
+  const out = $("out-destroy");
+  if($("destroy-confirm").value.trim() !== "DESTROY"){ out.innerHTML = `<p class="bad">Type DESTROY first.</p>`; return; }
+  const pd = await conn.getAccountInfo(A.programData);
+  if(!pd){ out.innerHTML = `<p class="bad">Program data not found.</p>`; return; }
+  // The code as deployed: the ELF after the 45-byte header, trailing zero padding removed.
+  let end = pd.data.length; while(end > 45 && pd.data[end-1] === 0) end--;
+  const code = pd.data.slice(45, end);
+  const digest = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", code))).map(b=>b.toString(16).padStart(2,"0")).join("");
+  run("destroy", () => [ixDestroyUpgradeKey()],
+    `<strong style="color:var(--bad)">This freezes the program's code forever.</strong> Code now on chain: ${code.length.toLocaleString("en-US")} bytes, SHA-256 <span class="mono">${digest.slice(0,16)}…</span> — compare with the hash Claude gave you before signing. The admin key keeps its seven powers; nothing else will ever change.`);
+};
 
 $("do-upg").onclick = async () => {
   const out = $("out-upg");

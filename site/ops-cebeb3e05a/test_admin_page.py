@@ -107,7 +107,7 @@ def main():
         print("start:", ledger(pg)[:200])
 
         # ------------------------------------------------ launch (upgrade key)
-        refused(pg, "init", "init", lambda: pg.fill("#init-cap", "60000"), "at most 50,000")
+        refused(pg, "init", "init", lambda: pg.fill("#init-cap", "600000"), "at most 500,000")  # raised 28 Nov
         pg.fill("#init-cap", "50000")
         act(pg, "init")
         half = [x // 2 for x in [2 * a for a in H.SEED_AMOUNTS]]
@@ -171,6 +171,38 @@ def main():
         pg.wait_for_function("document.getElementById('st-cap').textContent === 'admin key only'", timeout=15000)
         assert not errors2, errors2
         print("handover: done; the old wallet now shows every admin power as 'admin key only'")
+
+        # ------------------------------------------------ v5: powers 7 and 6 (new admin)
+        other = "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin"
+        act(pg2, "swap", setup=lambda: pg2.fill("#swap-new", other))
+        expect(pg2, "changing to", sel="#ledger")
+        assert "change pending" in pg2.inner_text("#st-swap").lower()
+        act(pg2, "swap", setup=lambda: pg2.fill("#swap-new", "JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4"))
+        expect(pg2, "changing to", present=False, sel="#ledger")
+        print("power 7: a new swap program is queued 30 days out; naming Jupiter cancels it at once")
+        assert pg2.is_disabled("#do-wind"), "wind-down needs the typed confirmation"
+        pg2.fill("#wind-confirm", "wind down")
+        assert pg2.is_disabled("#do-wind"), "exact text only"
+        act(pg2, "wind", setup=lambda: pg2.fill("#wind-confirm", "WIND DOWN"))
+        expect(pg2, "deposits closed for good", sel="#ledger")   # the pill beside it renders in capitals
+        assert "wound down" in pg2.inner_text("#st-wind").lower()
+        assert pg2.is_disabled("#do-fees") and pg2.is_disabled("#do-disc"), "fees and bonus frozen after wind-down"
+        print("power 6: needs the typed WIND DOWN; after it the ledger shows 'winding down', fees and bonus are frozen")
+        assert not errors2, errors2
+
+        # ------------------------------------------------ destroy the upgrade key (original wallet)
+        pg.click("#refresh")
+        pg.wait_for_function("!document.getElementById('ledger').textContent.includes('Reading')", timeout=15000)
+        assert pg.is_disabled("#do-destroy"), "needs the typed DESTROY"
+        act(pg, "destroy", setup=lambda: pg.fill("#destroy-confirm", "DESTROY"))
+        pg.wait_for_function("document.getElementById('ledger').innerText.toLowerCase().includes('destroyed: the code can never change')", timeout=15000)
+        assert pg.is_disabled("#do-upg"), "no upgrades after the key is gone"
+        pd = D.data(H.PROGRAM_DATA)
+        assert pd[12] == 0, "ProgramData authority is None on chain"
+        # The admin (now the successor) still has every power: set the cap.
+        act(pg2, "cap", setup=lambda: pg2.fill("#cap-new", "45000"))
+        expect(pg2, "cap 45,000 units")
+        print("destroy: typed DESTROY → upgrade authority None on chain; the admin key still sets the cap")
         b.close()
         print("ALL PASSED")
 

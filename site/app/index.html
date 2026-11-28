@@ -367,7 +367,7 @@ async function review(kind) {
     } else if (kind === 'withdraw' && orders) {
       const units = toBase(wAmt, 9);
       if (units === 0n || !holder || units > holder.rawUnits) throw new Error('enter an amount up to the units you hold.');
-      built = await router.buildOrderRedeem({ user: wallet.toBase58(), stable: wCoin, units, feeStable: feeStable() });
+      built = await router.buildOrderRedeem({ user: wallet.toBase58(), stable: wCoin, units, feeStable: feeStable(), skip: pausedMask() });
       built.args = { coin: wCoin, units }; built.one = true;
     } else if (kind === 'invest') {
       const amt = toBase(amount, STABLES[coin].decimals);
@@ -439,7 +439,7 @@ async function signOrder() {
     say('getting fresh prices…');
     const b = kind === 'invest'
       ? await router.buildOrderInvest({ user, stable: args.coin, amount: args.amount, feeStable: feeStable() })
-      : await router.buildOrderRedeem({ user, stable: args.coin, units: args.units, feeStable: feeStable() });
+      : await router.buildOrderRedeem({ user, stable: args.coin, units: args.units, feeStable: feeStable(), skip: pausedMask() });
     say('approve in phantom…');
     const signed = await provider().signTransaction(b.txs[0]);
     say('sending…');
@@ -636,8 +636,18 @@ function holdsList() {
       + (h.p || '\u2014') + '</span></li>').join('') + '</ul>';
 }
 
+/* v5: a stock the issuer has paused cannot move; withdrawals leave it out (its
+   share stays in the fund for the remaining holders). Bit i = leg i. */
+const pausedMask = () => (fund && fund.legs ? fund.legs.reduce((m, l, i) => (l.paused ? m | (1 << i) : m), 0) : 0);
+const pausedNames = () => (fund && fund.legs ? fund.legs.filter((l) => l.paused).map((l) => SHORT[l.symbol] || l.symbol) : []);
+
 function investPane() {
   if (loadError === 'notlive') return notLive();
+  if (fund && fund.woundDown) {
+    return '<div class="pick"><h3>the fund is closing</h3>'
+      + '<p>permafrost is winding down: no new investments are accepted. your units stay yours and can be withdrawn at any time, with no fees.</p>'
+      + btn('withdraw', ' data-go="withdraw"') + '</div>';
+  }
   if (!wallet) {
     return '<div class="pick"><h3 class="lead">connect phantom to invest</h3>'
       + btn('connect phantom', ' data-connect') + '</div>' + statusBlock();
@@ -704,6 +714,7 @@ function withdrawPane() {
       + '<div class="r key"><span>you receive about</span><span>' + num(Number(s.net) / 1e6, 2) + ' ' + wCoin.toLowerCase() + '</span></div>'
       + '<div class="r unk"><span>cost of these units</span><span>unknown</span></div>'
       + '<div class="r unk"><span>return on this withdrawal</span><span>unknown</span></div>'
+      + (s.skip ? '<p class="fn bad">' + esc(pausedNames().join(' and ')) + ' is paused by its issuer and cannot be sold. this withdrawal leaves it out: its share stays in the fund for the other holders. you can wait for the issuer to unpause instead.</p>' : '')
       + '<p class="fn">one approval in phantom. the fund sells the stocks itself and sends you ' + wCoin.toLowerCase() + '; each sale is protected against price moves of more than 1%.</p></div>'
       + '<div class="go">' + btn(busy ? 'working…' : 'sign in phantom', busy ? ' disabled' : ' data-sign') + '</div>'
       + '<button class="back" data-cancel>&larr; change the amount</button>'

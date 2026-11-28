@@ -86,10 +86,18 @@ export function decodeVault(d) {
   const pk = (o) => toBase58(d.subarray(o, o + 32));
   const zero = (o) => d.subarray(o, o + 32).every((b) => b === 0);
   const v3 = d[19] === 1; // discounts_ready: set by init_v3
+  const JUPITER = 'JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4';
   return {
     version: d[8],
     rawCap: dv.getBigUint64(VAULT_CAP_OFFSET, true),
     v3,
+    // v5 (offsets 135..208): wind-down and the swap program orders route through.
+    woundDown: d[135] === 1,
+    swap: {
+      program: zero(136) ? JUPITER : pk(136),
+      pending: zero(168) ? null : pk(168),
+      pendingAt: Number(dv.getBigInt64(200, true)),
+    },
     discount: {
       on: d[20] === 1,
       bonusBp: dv.getUint16(21, true),
@@ -235,6 +243,12 @@ export async function readFund(rpc, addresses, nowSeconds) {
     now,
     version: vault.version,
     v3: vault.v3,
+    woundDown: vault.woundDown,
+    swap: {
+      // In force now: a pending change whose time has come, else the one set.
+      program: vault.swap.pending && vault.swap.pendingAt && now >= vault.swap.pendingAt ? vault.swap.pending : vault.swap.program,
+      pending: vault.swap.pending && now < vault.swap.pendingAt ? { program: vault.swap.pending, at: vault.swap.pendingAt } : null,
+    },
     admin: vault.admin,
     pendingAdmin: vault.pendingAdmin,
     fees: {

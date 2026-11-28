@@ -622,6 +622,8 @@ IDX = dict(user=0, vault=1, unit_mint=2, user_unit=3,
 import random  # noqa: E402
 
 MOCK = os.environ.get("PF_MOCK") == "1"
+# v5 builds add the vault to fill_leg. PF_V4=1 drives a v4 binary (the layout without it).
+V5 = os.environ.get("PF_V4") != "1"
 if MOCK:
     PROGRAM_SO = ROOT / "target" / "deploy-mock" / "permafrost.so"
 MOCK_SO = ROOT / "target" / "deploy-mock" / "mockswap.so"
@@ -640,6 +642,8 @@ ERR.update({n: 6000 + 28 + i for i, n in enumerate([
     "BadStableMint", "BadExpiry", "BadBudget", "BadLeg", "OrderExpired", "OrderNotExpired",
     "LegAlreadyFilled", "LegNotFilled", "BudgetExceeded", "FillBelowMinimum", "OrderDrained",
     "NotSwapProgram", "FeeAboveMax", "BadOrderKind",
+    # v5
+    "WoundDown", "BadSkip", "BadSwapProgram",
 ])})
 
 
@@ -802,6 +806,7 @@ class OrdersMixin:
             *[AccountMeta(m, False, False) for m in LEG_MINTS],
             *[AccountMeta(l, False, True) for l in oa["legs"]],
             AccountMeta(swap_program or SWAP_PROGRAM, False, False),
+            *([AccountMeta(VAULT, False, False)] if V5 else []),
             AccountMeta(TOKEN, False, False), AccountMeta(TOKEN_2022, False, False),
         ]
         data = anchor_disc("fill_leg") + bytes([leg]) + struct.pack("<I", len(swap_data)) + swap_data
@@ -861,6 +866,32 @@ class OrdersMixin:
             AccountMeta(ATA_PROGRAM, False, False), AccountMeta(SYSTEM, False, False),
         ]
         return Instruction(PROGRAM_ID, anchor_disc("cancel_order"), _apply(metas, override))
+
+    # ---- v5
+    def ix_wind_down(self, admin: Keypair, override=None) -> Instruction:
+        metas = [AccountMeta(admin.pubkey(), True, False), AccountMeta(VAULT, False, True), AccountMeta(UNIT_MINT, False, True),
+                 AccountMeta(FEE_ACCOUNT, False, True), AccountMeta(TOKEN_2022, False, False)]
+        return Instruction(PROGRAM_ID, anchor_disc("wind_down"), _apply(metas, override))
+
+    def ix_set_swap_program(self, admin: Keypair, program: Pubkey, override=None) -> Instruction:
+        metas = [AccountMeta(admin.pubkey(), True, False), AccountMeta(VAULT, False, True)]
+        return Instruction(PROGRAM_ID, anchor_disc("set_swap_program") + bytes(program), _apply(metas, override))
+
+    def ix_redeem_skipping(self, user: Keypair, units, skip: int, min_out=(0, 0, 0, 0), override=None) -> Instruction:
+        data = anchor_disc("redeem_skipping") + struct.pack("<Q4QB", units, *min_out, skip)
+        return Instruction(PROGRAM_ID, data, _apply(self.user_metas(user.pubkey()), override))
+
+    def ix_order_redeem_skipping(self, user: Keypair, payer: Keypair, oid: int, units: int, skip: int, min_out=(0, 0, 0, 0),
+                                 max_fee=0, expires_at=None, stable: Pubkey = USDC) -> Instruction:
+        ix = self.ix_order_redeem(user, payer, oid, units, min_out, max_fee, expires_at, stable)
+        expires_at = struct.unpack_from("<q", bytes(ix.data), len(bytes(ix.data)) - 8)[0]
+        data = anchor_disc("order_redeem_skipping") + struct.pack("<QQ4QQqB", oid, units, *min_out, max_fee, expires_at, skip)
+        return Instruction(PROGRAM_ID, data, list(ix.accounts))
+
+    def v5_state(self) -> dict:
+        d = self.account_data(VAULT)
+        return {"wound_down": d[135] == 1, "swap_program": Pubkey(d[136:168]), "pending_swap_program": Pubkey(d[168:200]),
+                "swap_pending_at": struct.unpack_from("<q", d, 200)[0]}
 
     def order(self, owner: Pubkey, oid: int) -> dict | None:
         d = self.account_data(order_pda(owner, oid))
