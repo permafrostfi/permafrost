@@ -664,7 +664,6 @@ function investPane() {
       + '<div class="r"><span>at least</span><span>' + num(atLeast, 4) + ' units, or a full refund</span></div>'
       + (priced && priced.priced ? '<div class="r"><span>worth about</span><span>' + usd(about * priced.navPerUnit) + '</span></div>' : '')
       + '</div>'
-      + '<p class="fn">one approval in phantom. the fund buys the stocks itself; done in about half a minute.</p>'
       + '<div class="go">' + btn(busy ? 'working…' : 'sign in phantom', busy ? ' disabled' : ' data-sign') + '</div>'
       + '<button class="back" data-cancel>&larr; change the amount</button>'
       + statusBlock();
