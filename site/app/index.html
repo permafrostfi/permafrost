@@ -721,7 +721,7 @@ function withdrawPane() {
       + '<div class="r unk"><span>cost of these units</span><span>unknown</span></div>'
       + '<div class="r unk"><span>return on this withdrawal</span><span>unknown</span></div>'
       + (s.skip ? '<p class="fn bad">' + esc(pausedNames().join(' and ')) + ' is paused by its issuer and cannot be sold. this withdrawal leaves it out: its share stays in the fund for the other holders. you can wait for the issuer to unpause instead.</p>' : '')
-      + '<p class="fn">one approval in phantom. the fund sells the stocks itself and sends you ' + wCoin.toLowerCase() + '; each sale is protected against price moves of more than 1%.</p></div>'
+      + '</div>'
       + '<div class="go">' + btn(busy ? 'working…' : 'sign in phantom', busy ? ' disabled' : ' data-sign') + '</div>'
       + '<button class="back" data-cancel>&larr; change the amount</button>'
       + statusBlock();
