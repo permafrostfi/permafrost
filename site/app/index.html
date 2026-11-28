@@ -455,13 +455,13 @@ async function signOrder() {
     let errs = 0;
     while (r.status !== 'settled' && r.status !== 'cancelled' && r.status !== 'closed') {
       if (Date.now() - t0 > 12 * 60_000) throw new Error('taking too long; the order refunds itself after 10 minutes.');
-      await new Promise((ok) => setTimeout(ok, 2500));
+      await new Promise((ok) => setTimeout(ok, 1000));
       // A failed check (slow confirmation, a busy route) is retried until the
       // time limit; the last good state is kept meanwhile.
       let next;
       try { next = await (await fetch('/api/order', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ step: orderKey }) })).json(); }
       catch { next = { error: 'network' }; }
-      if (next.error) { errs = (errs || 0) + 1; if (errs >= 20) throw new Error(next.error); continue; }
+      if (next.error) { errs = (errs || 0) + 1; if (errs >= 45) throw new Error(next.error); continue; }
       errs = 0; r = next;
       say(r.filled === 15 || (r.events || []).some((e) => e.settle) ? (kind === 'invest' ? 'adding the stocks to the fund…' : 'sending your ' + args.coin.toLowerCase() + '…') : label(r));
     }

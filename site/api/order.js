@@ -169,14 +169,16 @@ export default async function handler(req, res) {
     tx.signatures[0] = gas.sign(tx.message.serialize());
     const signature = await rpc('sendTransaction', [Buffer.from(tx.serialize()).toString('base64'), { encoding: 'base64', preflightCommitment: 'confirmed', maxRetries: 3 }]);
     let landed = false;
-    for (let i = 0; i < 30 && !landed; i++) {
-      await new Promise((r) => setTimeout(r, 1000));
+    const t0 = Date.now();
+    for (let i = 0; i < 75 && !landed; i++) {
+      await new Promise((r) => setTimeout(r, 400));
       const st = (await rpc('getSignatureStatuses', [[signature]])).value[0];
       if (st && (st.confirmationStatus === 'confirmed' || st.confirmationStatus === 'finalized')) {
         if (st.err) return res.status(400).json({ error: `order transaction failed on chain: ${JSON.stringify(st.err)}`, signature });
         landed = true;
       }
     }
+    console.log(JSON.stringify({ at: 'order', kind: ours.name, landed, ms: Date.now() - t0 }));
     if (!landed) return res.status(504).json({ error: 'order not confirmed within 30 s', signature });
     if (ours.name === 'cancel_order') return res.status(200).json({ signature, status: 'cancelled' });
     const orderB58 = orderPda(A, Key.from(ours.user), ours.id).toBase58();
@@ -184,7 +186,7 @@ export default async function handler(req, res) {
     let state;
     try {
       const o = await filler.readOrder(orderB58);
-      state = o ? await filler.step(orderB58, { feeTo: feeToFor(o.stableMint.toBase58()), maxFills: 2 }) : { status: 'closed' };
+      state = o ? await filler.step(orderB58, { feeTo: feeToFor(o.stableMint.toBase58()) }) : { status: 'closed' };
     } catch (e) { state = { status: 'filling', events: [{ error: String(e.message || e) }], retry: true }; }
     return res.status(200).json({ signature, order: orderB58, ...state });
   } catch (e) {

@@ -201,8 +201,8 @@ export function makeFiller({ A, gas, rpc, jupiter = 'https://lite-api.jup.ag', f
     const bytes = serializeSigned(compiled, [gas]);
     if (bytes.length > 1232) throw new Error(`transaction too large: ${bytes.length} bytes`);
     const sig = await rpc('sendTransaction', [Buffer.from(bytes).toString('base64'), { encoding: 'base64', preflightCommitment: 'confirmed', maxRetries: 3 }]);
-    for (let i = 0; i < 30; i++) {
-      await new Promise((r) => setTimeout(r, 1000));
+    for (let i = 0; i < 75; i++) {
+      await new Promise((r) => setTimeout(r, 400));
       const st = (await rpc('getSignatureStatuses', [[sig]])).value[0];
       if (st && (st.confirmationStatus === 'confirmed' || st.confirmationStatus === 'finalized')) {
         if (st.err) throw new Error(`transaction failed on chain: ${JSON.stringify(st.err)}`);
@@ -218,9 +218,9 @@ export function makeFiller({ A, gas, rpc, jupiter = 'https://lite-api.jup.ag', f
   }
   const now = () => Math.floor(Date.now() / 1000);
 
-  /* One fill: the next unfilled leg. Returns the signature. */
-  async function fillOne(orderB58, o, oa) {
-    const leg = [0, 1, 2, 3].find((i) => !(o.filled & (1 << i)));
+  /* One fill of the given leg (default: the next unfilled one). Returns the signature. */
+  async function fillOne(orderB58, o, oa, legArg) {
+    const leg = legArg ?? [0, 1, 2, 3].find((i) => !(o.filled & (1 << i)));
     const stable = o.stableMint.toBase58();
     const legMint = A.legMints[leg].toBase58();
     const invest = o.kind === KIND_INVEST;
@@ -242,9 +242,11 @@ export function makeFiller({ A, gas, rpc, jupiter = 'https://lite-api.jup.ag', f
     const oa = orderAccounts(A, o.owner, o.id, o.stableMint);
     const events = [];
     const settle = async () => {
+      const t0 = Date.now();
       const f = fee === undefined ? o.maxFee : (BigInt(fee) < o.maxFee ? BigInt(fee) : o.maxFee);
       const ix = o.kind === KIND_INVEST ? settleInvestIx(A, o, oa, f, feeTo) : settleRedeemIx(A, o, oa, f, feeTo);
       events.push({ settle: await send([...budgetIxs(400_000, cuPrice), ix]) });
+      console.log(JSON.stringify({ at: 'settle', order: orderB58, ms: Date.now() - t0 }));
       return { status: 'settled', events };
     };
     if (now() >= o.expiresAt) {
@@ -256,17 +258,17 @@ export function makeFiller({ A, gas, rpc, jupiter = 'https://lite-api.jup.ag', f
       events.push({ cancel: await send([...budgetIxs(400_000, cuPrice), cancelOrderIx(A, o, oa, A.gas)]) });
       return { status: 'cancelled', events };
     }
-    let fills = 0;
-    while (o.filled !== ALL_LEGS && fills < maxFills) {
-      try {
-        events.push(await fillOne(orderB58, o, oa));
-      } catch (e) {
-        events.push({ error: String(e.message || e) });
-        return { status: 'filling', filled: o.filled, events, retry: true };
-      }
-      fills++;
+    // All unfilled legs at once: each fill is its own transaction and the
+    // program checks each independently, so they can land in the same slot.
+    const todo = [0, 1, 2, 3].filter((i) => !(o.filled & (1 << i))).slice(0, maxFills);
+    if (todo.length) {
+      const t0 = Date.now();
+      const got = await Promise.allSettled(todo.map((leg) => fillOne(orderB58, o, oa, leg)));
+      for (const g of got) events.push(g.status === 'fulfilled' ? g.value : { error: String(g.reason?.message || g.reason) });
+      console.log(JSON.stringify({ at: 'fills', order: orderB58, legs: todo, ms: Date.now() - t0, errors: got.filter((g) => g.status === 'rejected').length }));
       o = await readOrder(orderB58);
       if (!o) return { status: 'closed', events };
+      if (o.filled !== ALL_LEGS && got.some((g) => g.status === 'rejected')) return { status: 'filling', filled: o.filled, events, retry: true };
     }
     if (o.filled === ALL_LEGS) return settle();
     return { status: 'filling', filled: o.filled, events };
