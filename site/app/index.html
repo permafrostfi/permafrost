@@ -687,7 +687,6 @@ function investPane() {
       + (priced && priced.priced
         ? '<div class="r"><span>worth about</span><span>' + usd(units * priced.navPerUnit) + '</span></div>' : '')
       + '</div>'
-      + '<p class="fn">phantom asks twice: 1 &middot; buy the four stocks, 2 &middot; add them to the fund.</p>'
       + '<div class="go">' + btn(busy ? 'working…' : 'sign in phantom', busy ? ' disabled' : ' data-sign') + '</div>'
       + '<button class="back" data-cancel>&larr; change the amount</button>'
       + statusBlock();
@@ -736,8 +735,7 @@ function withdrawPane() {
       /* Decision 13: units carry no purchase record on chain. */
       + '<div class="r unk"><span>cost of these units</span><span>unknown</span></div>'
       + '<div class="r unk"><span>return on this withdrawal</span><span>unknown</span></div>'
-      + '<p class="fn">each stock sale is protected against price moves of more than 1%. '
-      + 'phantom asks twice: 1 &middot; hand back your units for the four stocks, 2 &middot; sell them.</p></div>'
+      + '</div>'
       + '<div class="go">' + btn(busy ? 'working…' : 'sign in phantom', busy ? ' disabled' : ' data-sign') + '</div>'
       + '<button class="back" data-cancel>&larr; change the amount</button>'
       + statusBlock();
