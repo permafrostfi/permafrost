@@ -1,0 +1,14 @@
+Permafrost
+Copyright 2026 The Permafrost Authors
+
+This product includes software developed for Permafrost
+(https://permafrostfi.app, https://github.com/permafrostfi/permafrost).
+
+This product bundles third-party software under their own licenses:
+
+  @solana/web3.js 1.98.0 (site/js/vendor/, site/admin/, site/ops-cebeb3e05a/)
+  MIT License, Copyright (c) 2023 Solana Labs, Inc.
+
+  Solana Program Library: Token-2022 and Associated Token Account program
+  binaries used as test fixtures (program/fixtures/)
+  Apache License 2.0, Copyright (c) Solana Labs, Inc. and Anza contributors
