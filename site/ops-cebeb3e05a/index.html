@@ -720,10 +720,21 @@ $("destroy-confirm").addEventListener("input", () => gate());
    (getMultipleAccounts), then 128 KB slices as a fallback. */
 async function readProgramData(){
   let errs = [];
+  // This page's RPC first, then the site's own read-only RPC (same origin, mainnet only).
+  const conns = [["your RPC", conn]];
+  if(netKey === "mainnet") conns.push(["site RPC", new W.Connection(location.origin + "/api/rpc", "confirmed")]);
+  for(const [name, c] of conns){
+    try{ return await readProgramDataVia(c); }catch(e){ errs.push(name + ": " + (e.message||e)); }
+  }
+  throw new Error(errs.join("; "));
+}
+async function readProgramDataVia(conn){
+  let errs = [];
   try{
     const [a] = await conn.getMultipleAccountsInfo([A.programData]);
     if(a && a.data && a.data.length > 45) return a;
-  }catch(e){ errs.push("getMultipleAccounts: " + (e.message||e)); }
+    errs.push("whole account: " + (a ? a.data.length + " bytes" : "not returned"));
+  }catch(e){ errs.push("whole account: " + (e.message||e)); }
   try{
     const parts = []; let offset = 0; const CH = 131072;
     for(let i = 0; i < 64; i++){
@@ -743,15 +754,24 @@ $("do-destroy").onclick = async () => {
   const out = $("out-destroy");
   if($("destroy-confirm").value.trim() !== "DESTROY"){ out.innerHTML = `<p class="bad">Type DESTROY first.</p>`; return; }
   out.innerHTML = `<p class="muted">Reading the program's code…</p>`;
-  let pd;
-  try{ pd = await readProgramData(); }
-  catch(e){ out.innerHTML = `<p class="bad">Could not read the program's code from this RPC: ${esc(e.message||e)}. Nothing was sent.</p>`; return; }
-  // The code as deployed: the ELF after the 45-byte header, trailing zero padding removed.
-  let end = pd.data.length; while(end > 45 && pd.data[end-1] === 0) end--;
-  const code = pd.data.slice(45, end);
-  const digest = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", code))).map(b=>b.toString(16).padStart(2,"0")).join("");
-  run("destroy", () => [ixDestroyUpgradeKey()],
-    `<strong style="color:var(--bad)">This freezes the program's code forever.</strong> Code now on chain: ${code.length.toLocaleString("en-US")} bytes, SHA-256 <span class="mono">${digest.slice(0,16)}…</span> — compare with the hash Claude gave you before signing. The admin key keeps its seven powers; nothing else will ever change.`);
+  let pd = null, readErr = "";
+  try{ pd = await readProgramData(); }catch(e){ readErr = String(e.message||e); }
+  const go = (codeLine) => run("destroy", () => [ixDestroyUpgradeKey()],
+    `<strong style="color:var(--bad)">This freezes the program's code forever.</strong> ${codeLine} The admin key keeps its seven powers; nothing else will ever change.`);
+  if(pd){
+    // The code as deployed: the ELF after the 45-byte header, trailing zero padding removed.
+    let end = pd.data.length; while(end > 45 && pd.data[end-1] === 0) end--;
+    const code = pd.data.slice(45, end);
+    const digest = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", code))).map(b=>b.toString(16).padStart(2,"0")).join("");
+    go(`Code now on chain: ${code.length.toLocaleString("en-US")} bytes, SHA-256 <span class="mono">${digest.slice(0,16)}…</span> — compare with the hash Claude gave you before signing.`);
+    return;
+  }
+  // The code could not be read here. The destroy transaction itself does not need
+  // it; the fingerprint is a check. Offer to continue on Claude's own on-chain check.
+  out.innerHTML = `<p class="bad">This page could not read the program's code (${esc(readErr)}). Nothing was sent.</p>
+    <p>The destroy transaction does not need the code. If Claude has checked the code on chain for you, you can continue without the in-page fingerprint.</p>
+    <div class="row"><button type="button" id="destroy-anyway">Continue: simulate without the fingerprint</button></div>`;
+  $("destroy-anyway").onclick = () => go(`The fingerprint could not be read on this page — rely on Claude's on-chain check (890,121 bytes, SHA-256 <span class="mono">3ede50e3209b26ca…</span>, checked 29 Nov).`);
 };
 
 $("do-upg").onclick = async () => {
