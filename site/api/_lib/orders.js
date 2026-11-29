@@ -255,8 +255,11 @@ export function makeFiller({ A, gas, rpc, jupiter = 'https://lite-api.jup.ag', f
       if (o.filled === ALL_LEGS) {
         try { return await settle(); } catch (e) { events.push({ error: String(e.message || e) }); }
       }
-      events.push({ cancel: await send([...budgetIxs(400_000, cuPrice), cancelOrderIx(A, o, oa, A.gas)]) });
-      return { status: 'cancelled', events };
+      const sig = await send([...budgetIxs(400_000, cuPrice), cancelOrderIx(A, o, oa, A.gas)]);
+      events.push({ cancel: sig });
+      let result = null;
+      try { result = await outcome(orderB58, o.owner.toBase58(), sig); } catch { /* the page falls back to a plain message */ }
+      return { status: 'cancelled', events, outcome: result };
     }
     // All unfilled legs at once: each fill is its own transaction and the
     // program checks each independently, so they can land in the same slot.
@@ -272,6 +275,34 @@ export function makeFiller({ A, gas, rpc, jupiter = 'https://lite-api.jup.ag', f
     }
     if (o.filled === ALL_LEGS) return settle();
     return { status: 'filling', filled: o.filled, events };
+  }
+
+  /* What the owner received in the transaction that closed an order (settle or
+   * cancel): positive token balance changes, by mint, in base units. Without a
+   * signature, the order address's last transaction is used (it closes last). */
+  async function outcome(orderB58, ownerB58, sig) {
+    if (!sig) {
+      const s = await rpc('getSignaturesForAddress', [orderB58, { limit: 1, commitment: 'confirmed' }]);
+      sig = s && s[0] && !s[0].err ? s[0].signature : null;
+    }
+    if (!sig) return null;
+    let t = null;
+    for (let i = 0; i < 5 && !t; i++) {
+      t = await rpc('getTransaction', [sig, { encoding: 'jsonParsed', maxSupportedTransactionVersion: 0, commitment: 'confirmed' }]);
+      if (!t) await new Promise((r) => setTimeout(r, 400));
+    }
+    if (!t || !t.meta) return null;
+    const logs = t.meta.logMessages || [];
+    const kind = logs.some((l) => l.includes('Instruction: CancelOrder')) ? 'cancelled'
+      : logs.some((l) => /Instruction: Settle(Invest|Redeem)/.test(l)) ? 'settled' : 'other';
+    const sum = (list) => { const m = {}; for (const b of list || []) if (b.owner === ownerB58) m[b.mint] = (m[b.mint] || 0n) + BigInt(b.uiTokenAmount.amount); return m; };
+    const pre = sum(t.meta.preTokenBalances), post = sum(t.meta.postTokenBalances);
+    const received = {};
+    for (const k of new Set([...Object.keys(pre), ...Object.keys(post)])) {
+      const d = (post[k] || 0n) - (pre[k] || 0n);
+      if (d > 0n) received[k] = d.toString();
+    }
+    return { kind, signature: sig, received };
   }
 
   /* Orders this key funded: expired → cancel; complete → settle; else leave. */
@@ -296,7 +327,7 @@ export function makeFiller({ A, gas, rpc, jupiter = 'https://lite-api.jup.ag', f
     return accs.length;
   }
 
-  return { step, sweep, openCount, readOrder, send, A };
+  return { step, sweep, openCount, readOrder, send, outcome, A };
 }
 
 /* v5 vault fields the gas service needs: wound down, swap program in force. */

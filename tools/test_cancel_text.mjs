@@ -1,0 +1,21 @@
+/* The cancelled-order box text on the app page (cancelledText in site/app/index.html). */
+import { readFileSync } from 'node:fs';
+const html = readFileSync(new URL('../site/app/index.html', import.meta.url), 'utf8');
+const src = html.slice(html.indexOf('function cancelledText('), html.indexOf('async function sign() {'));
+const SHORT = { nvdax: 'nvda', googlx: 'googl', msftx: 'msft', metax: 'meta' };
+const addresses = { legSymbols: ['nvdax', 'googlx', 'msftx', 'metax'] };
+const fund = { legs: [{ mint: 'N' }, { mint: 'G' }, { mint: 'M' }, { mint: 'F' }] };
+const cancelledText = new Function('SHORT', 'addresses', 'fund', src + '; return cancelledText;')(SHORT, addresses, fund);
+let fail = 0; const ok = (c, n, v) => { console.log((c ? '  pass  ' : '  FAIL  ') + n + '\n        ' + v); if (!c) fail++; };
+const USDC = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v';
+let t = cancelledText('redeem', 'USDC', { received: { [USDC]: '4990000', M: '420000', F: '190000' } });
+ok(t.includes('you have got 4.99 usdc for selling nvda and googl tokens.') && t.includes('0.0042 msft and 0.0019 meta tokens have been transferred to your wallet.'), 'withdraw, 2 of 4 sold', t);
+t = cancelledText('redeem', 'USDT', { received: { N: '1700000', G: '900000', M: '500000', F: '400000' } });
+ok(t.includes('none of the four stocks could be sold') && t.includes('0.017 nvda, 0.009 googl, 0.005 msft and 0.004 meta tokens have been transferred'), 'withdraw, none sold', t);
+t = cancelledText('redeem', 'USDC', { received: { [USDC]: '7480000', F: '190000' } });
+ok(t.includes('for selling nvda, googl and msft tokens') && t.includes('0.0019 meta token has been transferred'), 'withdraw, 3 of 4 sold', t);
+t = cancelledText('invest', 'USDC', { received: { [USDC]: '5000000', N: '1700000', G: '900000' } });
+ok(t.includes('5 usdc (unspent) was returned') && t.includes('0.017 nvda and 0.009 googl tokens have been transferred'), 'invest, 2 of 4 bought', t);
+t = cancelledText('redeem', 'USDC', null);
+ok(t.includes('has been sent to your wallet'), 'no outcome → plain text', t);
+console.log(fail ? `\n${fail} failed` : '\nall checks passed'); process.exit(fail ? 1 : 0);

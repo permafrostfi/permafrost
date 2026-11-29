@@ -180,7 +180,13 @@ export default async function handler(req, res) {
 
     if (body?.step) {
       const o = await filler.readOrder(String(body.step));
-      if (!o) return res.status(200).json({ status: 'closed' });
+      if (!o) {
+        // Closed by another call (or the sweep): report what the owner received.
+        const owner = typeof body.owner === 'string' && /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(body.owner) ? body.owner : null;
+        let result = null;
+        if (owner) { try { result = await filler.outcome(String(body.step), owner); } catch { /* plain 'closed' */ } }
+        return res.status(200).json({ status: result && result.kind === 'cancelled' ? 'cancelled' : 'closed', outcome: result });
+      }
       const state = await filler.step(String(body.step), { feeTo: feeToFor(o.stableMint.toBase58()) });
       return res.status(200).json({ order: String(body.step), ...state });
     }
