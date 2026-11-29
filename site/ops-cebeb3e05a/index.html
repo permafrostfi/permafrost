@@ -715,11 +715,37 @@ $("do-wind").onclick = () => {
 };
 
 $("destroy-confirm").addEventListener("input", () => gate());
+/* The program's data account (~0.9 MB). Some RPC providers refuse one account
+   that large through getAccountInfo, so: the same call the ledger uses
+   (getMultipleAccounts), then 128 KB slices as a fallback. */
+async function readProgramData(){
+  let errs = [];
+  try{
+    const [a] = await conn.getMultipleAccountsInfo([A.programData]);
+    if(a && a.data && a.data.length > 45) return a;
+  }catch(e){ errs.push("getMultipleAccounts: " + (e.message||e)); }
+  try{
+    const parts = []; let offset = 0; const CH = 131072;
+    for(let i = 0; i < 64; i++){
+      const a = await conn.getAccountInfo(A.programData, { dataSlice: { offset, length: CH } });
+      if(!a) throw new Error("account not returned");
+      parts.push(a.data); offset += a.data.length;
+      if(a.data.length < CH) break;
+    }
+    const data = new Uint8Array(offset); let o = 0; for(const p of parts){ data.set(p, o); o += p.length; }
+    if(data.length > 45) return { data };
+    errs.push("sliced read: empty");
+  }catch(e){ errs.push("sliced read: " + (e.message||e)); }
+  throw new Error(errs.join("; ") || "not returned by the RPC");
+}
+
 $("do-destroy").onclick = async () => {
   const out = $("out-destroy");
   if($("destroy-confirm").value.trim() !== "DESTROY"){ out.innerHTML = `<p class="bad">Type DESTROY first.</p>`; return; }
-  const pd = await conn.getAccountInfo(A.programData);
-  if(!pd){ out.innerHTML = `<p class="bad">Program data not found.</p>`; return; }
+  out.innerHTML = `<p class="muted">Reading the program's code…</p>`;
+  let pd;
+  try{ pd = await readProgramData(); }
+  catch(e){ out.innerHTML = `<p class="bad">Could not read the program's code from this RPC: ${esc(e.message||e)}. Nothing was sent.</p>`; return; }
   // The code as deployed: the ELF after the 45-byte header, trailing zero padding removed.
   let end = pd.data.length; while(end > 45 && pd.data[end-1] === 0) end--;
   const code = pd.data.slice(45, end);
@@ -740,7 +766,7 @@ $("do-upg").onclick = async () => {
   // The program's data account must have room for the new code (it is sized at the
   // first deploy; a bigger program needs `solana program extend` first, which anyone
   // may pay for — a bigger v4 did, 28 Nov).
-  const pd = await conn.getAccountInfo(A.programData);
+  let pd = null; try{ pd = await readProgramData(); }catch{ /* room 0 → message below */ }
   const room = pd ? pd.data.length - 45 : 0;
   if(code.length > room){ out.innerHTML = `<p class="bad">The program's data account holds ${room.toLocaleString("en-US")} bytes but this code is ${code.length.toLocaleString("en-US")}. Ask Claude to extend it first (solana program extend); then simulate again.</p>`; return; }
   const digest = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", code))).map(b=>b.toString(16).padStart(2,"0")).join("");
